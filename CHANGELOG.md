@@ -4,6 +4,8 @@ Plain-language notes for people who use or build on veasna-core. Newest first.
 
 ## Unreleased
 
+- Your own devices on the same network talk over the LAN directly, and your private addresses are shared only with your own devices.
+- Profiles: your name and picture reach your contacts and your own devices; pictures are stripped of location and other metadata.
 - Badges can also give a blue Verified or gold Official check, signed by the project owner.
 - Relay mail waits up to 30 days, and a copy of mail you already collected isn't delivered twice.
 - Loopback test account: add Jassica to check that your app can send and receive.
