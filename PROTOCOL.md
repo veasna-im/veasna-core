@@ -341,7 +341,7 @@ The body is JSON. Unknown fields MUST be ignored. Fields Lite v0.1 sends or read
 | `delete_target_id` | string | `delete` | The envelope id to delete |
 | `reaction_target_id`, `reaction_emoji` | string | `reaction` | The message reacted to, and the emoji |
 | `read_up_to_ms` | i64 | note | "I read this chat up to this time" |
-| `profile` | `{display_name, avatar?: blob, updated_ms}` | note | Newest `updated_ms` wins |
+| `profile` | §4.6 | note | Name and picture. Newest `updated_ms` wins. |
 | `contact_request`, `contact_accept` | §3.3 | note | |
 | `p2p_sync` | §7.1 | note to own mailbox | Contacts on all own devices |
 | `mailbox_helper` | §9.3 | note | Where my offline mail waits |
@@ -355,6 +355,36 @@ apps can safely ignore.
 **The one-field rule.** A body field added to the protocol later MUST travel **alone** in a note of
 its own. An app that doesn't know the field then ignores one note, and keeps reading everything
 else.
+
+### 4.6 Profile
+
+Each account has one profile: a display name and an optional picture. It travels as the `profile`
+field, **alone** in a note (`p2p_only: true`):
+
+```json
+"profile": { "display_name": "Dara",
+             "avatar": { "sha256_hex": "…", "size": 48213, "mime_type": "image/jpeg",
+                         "file_name": "avatar.jpg", "file_key_hex": "…" },
+             "updated_ms": 0 }
+```
+
+| Field | Rule |
+|---|---|
+| `display_name` | ≤ 64 characters |
+| `avatar` | A blob (§5). Absent means no picture, which removes a previous one. `mime_type` is `image/jpeg`, `image/png` or `image/webp`. The blob is ≤ 512 KB. |
+| `updated_ms` | i64. A newer profile replaces an older one. Reject a profile dated more than 10 minutes ahead (§12). |
+| `username` | **Reserved.** Its form is `@@name`, with `a-z0-9_`, 3–32 characters. Nothing assigns it yet, and senders MUST omit it while it's empty. |
+
+- **Who gets it:** every approved contact whose last copy is older, plus a copy to your own
+  mailbox sealed to your own devices only. The own copy is sent even when you have no contacts.
+- **Who it's accepted from:** approved contacts and your own devices only.
+- **Pictures:** apps send a 512×512 JPEG. Before encrypting, they strip all metadata (EXIF and GPS,
+  XMP, PNG text chunks, WebP EXIF and XMP).
+- **Contact cards** (§3.1) never carry the picture.
+- **Several accounts on one app:** each identity has its own, independent profile.
+
+*Note:* a peer that doesn't know `username` may reject the whole profile body, because the field
+breaks the one-field rule (§4.5). That is why senders leave it out until it is assigned.
 
 ## 5. Attachments
 
@@ -370,6 +400,9 @@ chunk_i = ChaCha20-Poly1305(file_key, nonce = 0⁴ ‖ u64(i), plain[i·65536 ..
 - **Addressing:** a blob is addressed by `sha256 = H(blob)`.
 - **Body:** a message points at a blob with
   `blob: {sha256_hex, size, mime_type, file_name, file_key_hex}`.
+- **Larger files:** other apps may add `parts: [sha256 hex]` for a file bigger than one blob.
+  That format is not specified here yet, so a Lite v0.1 receiver shows such a file as
+  unavailable. A profile picture always fits one blob and never has `parts`.
 - **Determinism:** blobs are built the same way every time. Any device that holds the file and its
   key rebuilds the identical blob, which own-device sync relies on (§7.2).
 
@@ -680,6 +713,7 @@ HLC (§4.1) keeps a device's own envelopes in order even when its clock steps ba
 | Date | Change |
 |---|---|
 | 2026-12-10 | §7.3 same-LAN direct path between own devices (`net_hint`), and the privacy rule for private addresses in cards and hints. |
+| 2026-12-10 | §4.6 profile: name, picture (≤ 512 KB, metadata stripped), reserved `username`; `parts` noted in §5. |
 | 2026-12-10 | §9.5 how long relay mail waits: 30 days unfetched; late copies of collected mail answered `duplicate` for 7 days. |
 | 2026-12-10 | §2.6 honour badges (`veasna-honour-v1`) with a test vector. |
 | 2026-12-10 | Draft 0.2: full card layouts, pairing, vectors, link proposal (§8), PQ deferred (§2.4). |
