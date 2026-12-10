@@ -1,0 +1,178 @@
+"""Test vectors for the Veasna P2P protocol, computed from PROTOCOL.md alone.
+
+Run: python vectors.py > vectors.json
+Needs: cryptography (pip install cryptography)
+"""
+import hashlib, hmac, json, struct
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from cryptography.hazmat.primitives import hashes, serialization
+
+RAW = serialization.Encoding.Raw, serialization.PublicFormat.Raw
+H = lambda *parts: hashlib.sha256(b"".join(parts)).digest()
+be8 = lambda v: struct.pack(">q", v)
+ube8 = lambda v: struct.pack(">Q", v)
+
+
+def ed_pub(seed):
+    return Ed25519PrivateKey.from_private_bytes(seed).public_key().public_bytes(*RAW)
+
+
+def ed_sign(seed, msg):
+    return Ed25519PrivateKey.from_private_bytes(seed).sign(msg)
+
+
+def x_pub(sk):
+    return X25519PrivateKey.from_private_bytes(sk).public_key().public_bytes(*RAW)
+
+
+def x_dh(sk, pub):
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+    return X25519PrivateKey.from_private_bytes(sk).exchange(X25519PublicKey.from_public_bytes(pub))
+
+
+def hkdf(salt, ikm, info, n=32):
+    return HKDF(algorithm=hashes.SHA256(), length=n, salt=salt, info=info).derive(ikm)
+
+
+def groups(b):
+    h = b.hex().upper()
+    return "-".join(h[i:i + 4] for i in range(0, len(h), 4))
+
+
+# §2.2 / §2.3
+def cert(root_seed, sign_pub, enc_pub, seq, issued, expires):
+    body = b"imcloud-dcert-v1" + ed_pub(root_seed) + sign_pub + enc_pub + ube8(seq) + be8(issued) + be8(expires)
+    return body + ed_sign(root_seed, body)
+
+
+def revocation(root_seed, revoked_sign_pub, seq, at):
+    body = b"imcloud-drevk-v1" + ed_pub(root_seed) + revoked_sign_pub + ube8(seq) + be8(at)
+    return body + ed_sign(root_seed, body)
+
+
+# §2.5
+def dm_uid(a, b):
+    lo, hi = sorted([a, b])
+    return H(b"imcloud-dm-v1\0", lo, hi)
+
+
+def mailbox(root):
+    return H(b"imcloud-mailbox-v1\0", root)
+
+
+def chat_id(conv):
+    d = H(b"imcloud-p2p-dm-v1\0", conv)
+    return 1_200_000_000_000_000 + struct.unpack(">Q", d[:8])[0] % 100_000_000_000_000
+
+
+# §4
+KIND = {"message": 1, "edit": 2, "delete": 3, "reaction": 4}
+
+
+def seal(kind, conv, mbox, hlc, rid, exp, sign_seed, cert_raw, body_json, cek, pnonce, wraps):
+    tag = bytes([KIND[kind]])
+    sig_input = b"imcloud-env-sig-v1\0" + tag + conv + mbox + be8(hlc) + be8(rid) + body_json
+    sig = ed_sign(sign_seed, sig_input)
+    inner = ('{"sender_cert":"%s","sender_sig":"%s","body":' % (cert_raw.hex(), sig.hex())).encode() + body_json + b"}"
+    aad = b"imcloud-env-v1\0" + tag + conv + mbox + be8(hlc) + be8(rid) + be8(exp)
+    ct = ChaCha20Poly1305(cek).encrypt(pnonce, inner, aad)
+    recipients = []
+    for enc_pub, eph_sk, wnonce in wraps:
+        eph_pub = x_pub(eph_sk)
+        kek = hkdf(b"imcloud-env-wrap-v1", x_dh(eph_sk, enc_pub), eph_pub + enc_pub)
+        enc_id = H(enc_pub)[:8]
+        wrapped = ChaCha20Poly1305(kek).encrypt(wnonce, cek, conv + mbox + enc_id)
+        recipients.append({"device_enc_id": enc_id.hex(), "ephemeral_pub": eph_pub.hex(),
+                           "nonce": wnonce.hex(), "wrapped_cek": wrapped.hex()})
+    env = {"v": 1, "id": "", "kind": kind, "conv_uid": conv.hex(), "mailbox_tag": mbox.hex(),
+           "hlc_ms": hlc, "random_id": rid, "expires_at_ms": exp, "recipients": recipients,
+           "payload_nonce": pnonce.hex(), "ciphertext": ct.hex()}
+    env["id"] = H(b"imcloud-env-id-v1\0", bytes([1]), tag, env["conv_uid"].encode(), b"\0",
+                  env["mailbox_tag"].encode(), b"\0", be8(hlc), be8(rid), be8(exp),
+                  env["payload_nonce"].encode(), b"\0", env["ciphertext"].encode()).hex()
+    return env, sig_input, sig
+
+
+# §5
+def blob(plain, key):
+    c = ChaCha20Poly1305(key)
+    total = len(plain)
+    chunks = [plain[i:i + 65536] for i in range(0, total, 65536)] or [b""]
+    out = b"ICBL" + ube8(total)
+    for i, ch in enumerate(chunks):
+        nonce = b"\0" * 4 + ube8(i)
+        aad = b"imcloud-blob-v1\0" + ube8(total) + ube8(i) + bytes([1 if i == len(chunks) - 1 else 0])
+        out += c.encrypt(nonce, ch, aad)
+    return out
+
+
+def main():
+    T0 = 1767225600000  # 2026-01-01T00:00:00Z
+    DAY = 86_400_000
+    a_root, a_sign, a_enc = b"\x01" * 32, b"\x02" * 32, b"\x03" * 32
+    b_root, b_sign, b_enc = b"\x11" * 32, b"\x12" * 32, b"\x13" * 32
+    a_cert = cert(a_root, ed_pub(a_sign), x_pub(a_enc), 1, T0, T0 + 365 * DAY)
+    b_cert = cert(b_root, ed_pub(b_sign), x_pub(b_enc), 1, T0, T0 + 365 * DAY)
+    rev = revocation(a_root, ed_pub(a_sign), 1, T0 + 1000)
+    A, B = ed_pub(a_root), ed_pub(b_root)
+    conv = dm_uid(A, B)
+    body = b'{"text":"Hello from the spec","p2p_only":true}'
+    hlc, rid = T0 + 123, 42
+    env, sig_input, sig = seal("message", conv, mailbox(B), hlc, rid, hlc + 30 * DAY, a_sign, a_cert, body,
+                               b"\x21" * 32, b"\x22" * 12,
+                               [(x_pub(b_enc), b"\x31" * 32, b"\x32" * 12),
+                                (x_pub(a_enc), b"\x33" * 32, b"\x34" * 12)])
+    plain = bytes(i % 251 for i in range(150_000))
+    bl = blob(plain, b"\x44" * 32)
+    empty = blob(b"", b"\x44" * 32)
+    list_str = '{"seq":1,"issued_at_ms":%d,"expires_at_ms":0,"relays":[{"url":"https://relay.example.org/relay","name":"Example"}]}' % T0
+    rl_seed = b"\x55" * 32
+    rl = {"v": 1, "key": ed_pub(rl_seed).hex(), "list": list_str,
+          "sig": ed_sign(rl_seed, b"imcloud-relay-list-v1\0" + list_str.encode()).hex()}
+    day = T0 // DAY
+    hb_issuer = b"\x11" * 32
+    hb_body = (b"veasna-honour-v1" + b"\x22" * 32 + struct.pack(">I", 5) + ube8(0x0102030405060708)
+               + ube8(1765000000000) + ed_pub(hb_issuer))
+    honour = hb_body + ed_sign(hb_issuer, hb_body)
+    out = {
+        "_note": "Inputs are fixed test keys. Never use them for anything else.",
+        "keys": {
+            "alice": {"root_seed": a_root.hex(), "root_pub": A.hex(), "device_sign_seed": a_sign.hex(),
+                      "device_sign_pub": ed_pub(a_sign).hex(), "device_enc_sk": a_enc.hex(), "device_enc_pub": x_pub(a_enc).hex()},
+            "bob": {"root_seed": b_root.hex(), "root_pub": B.hex(), "device_sign_seed": b_sign.hex(),
+                    "device_sign_pub": ed_pub(b_sign).hex(), "device_enc_sk": b_enc.hex(), "device_enc_pub": x_pub(b_enc).hex()},
+        },
+        "device_certificate": {"input": "alice root signs alice device, seq 1, issued 2026-01-01, 365 days",
+                               "issued_at_ms": T0, "expires_at_ms": T0 + 365 * DAY, "hex": a_cert.hex()},
+        "bob_device_certificate": {"hex": b_cert.hex()},
+        "device_revocation": {"input": "alice root revokes alice device, rev_seq 1", "revoked_at_ms": T0 + 1000, "hex": rev.hex()},
+        "derived_ids": {
+            "dm_conv_uid": conv.hex(), "mailbox_tag_bob": mailbox(B).hex(),
+            "identity_fingerprint_alice": groups(H(A)[:12]),
+            "safety_number": groups(H(b"imcloud-safety-v1\0", *sorted([A, B]))[:16]),
+            "local_dm_chat_id": chat_id(conv),
+            "device_enc_id_bob": H(x_pub(b_enc))[:8].hex(),
+        },
+        "envelope": {
+            "input": {"body_json": body.decode(), "cek": "21" * 32, "payload_nonce": "22" * 12,
+                      "wraps": [{"to": "bob device", "ephemeral_sk": "31" * 32, "nonce": "32" * 12},
+                                {"to": "alice device (own copy)", "ephemeral_sk": "33" * 32, "nonce": "34" * 12}]},
+            "signature_input_hex": sig_input.hex(), "sender_sig": sig.hex(), "envelope": env,
+        },
+        "blob": {"input": "plaintext byte i = i mod 251, 150000 bytes (3 chunks), key 44 x 32",
+                 "length": len(bl), "sha256": H(bl).hex(), "first_64_hex": bl[:64].hex(),
+                 "empty_file_hex": empty.hex()},
+        "beacon": {"device_sign_pub": ed_pub(a_sign).hex(), "now_ms": T0, "utc_day": day,
+                   "tag": H(b"ImCloud-P2PBeacon-v1\0", ed_pub(a_sign), be8(day))[:16].hex()},
+        "relay_list": {"signing_seed": rl_seed.hex(), "document": rl},
+        "honour_badge": {"input": "test issuer seed 11 x 32, subject key 22 x 32, badges 5 (Tester + Contributor), serial 0x0102030405060708, issued_at_ms 1765000000000",
+                         "issuer_pub": ed_pub(hb_issuer).hex(), "hex": honour.hex()},
+    }
+    print(json.dumps(out, indent=2))
+
+
+if __name__ == "__main__":
+    main()
