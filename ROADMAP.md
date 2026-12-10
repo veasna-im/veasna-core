@@ -32,8 +32,10 @@ frame decoder has run for an hour without a crash.
 - [ ] LAN beacon
 - [ ] Contact request and accept
 - [ ] Outbox and delivery loop
+- [ ] Loopback test account: the "Add Loopback Test" offer and the Jassica switches ([docs/features/loopback-test.md](docs/features/loopback-test.md))
 
 **Done when** `veasna-cli` on two laptops can add each other by link and chat on the same Wi-Fi,
+any device can complete a round trip with Jassica,
 and across the internet through a public veasna-relay.
 
 ## M3 — Multi-device and offline

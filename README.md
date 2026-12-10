@@ -55,6 +55,7 @@ Details are in [ARCHITECTURE.md](ARCHITECTURE.md).
 | [CONTRIBUTING.md](CONTRIBUTING.md) | How to contribute |
 | [AGENTS.md](AGENTS.md) | Rules for AI coding agents (also read by people) |
 | [SECURITY.md](SECURITY.md) | Reporting vulnerabilities, threat model |
+| [docs/features/](docs/features/) | App features built on the protocol (e.g. the loopback test account) |
 | [docs/GLOSSARY.md](docs/GLOSSARY.md) | Every term used here, in plain words |
 | [docs/adr/](docs/adr/) | Why things are the way they are |
 
