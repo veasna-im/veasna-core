@@ -119,8 +119,9 @@ an account gives a chat the same number.
 ### 2.6 Honour badges
 
 The project owner gives a person a **badge** ("Tester", "Supporter", "Contributor") with a signed
-certificate. A badge is **permanent**: it never expires and can't be revoked. Something given over
-P2P can't be taken back.
+certificate. Badges never expire. The **newest** certificate for a person decides their badges, so
+the owner takes a badge back by signing a newer certificate without it; one with no badges takes
+them all back.
 
 ```
 offset  size  field
@@ -138,10 +139,17 @@ A receiver MUST check all of the following:
 - the magic matches
 - the issuer is a **trusted issuer**
 - the strict signature verifies
-- at least one known badge bit is set
 
-Reserved bits are covered by the signature but not shown. A person's badges are the OR of the
-known bits of every valid certificate for their root. Show one icon for each badge.
+Reserved bits are covered by the signature but not shown. A person's badges are the known bits of
+their **newest** valid certificate: the highest `issued_at_ms`, then the highest `serial`, then the
+greater bytes, so every app and relay picks the same one, whichever trusted issuer signed it. A
+certificate with no known bits is valid and means "no badges". Keep and pass on older certificates
+too. Show one icon for each badge.
+
+**Kept by the relays:** Veasna Relays with the `reputation` feature keep every certificate from a
+trusted issuer (at most 32 a person), sync them, and answer `rep_badges` with a person's set. Apps
+hand newly signed certificates to them and ask for their contacts' sets from time to time, so a
+holder can't hide a badge being taken back.
 
 **Trusted issuers.** The project owner's root key
 `1b78e5450cc1297f6e4b9f9b0d1b04019755f316bb85e68734afac011ae2bdcf`
@@ -273,11 +281,14 @@ lowercase it, drop `_`, replace `rn` with `m`, then map `0`→`o`, `1`→`l`, `i
 names; the next relay takes over after 60 s without the primary. If two certs ever exist for one
 folded key, the earlier `issued_at_ms` wins, and the other holder gets a free re-pick (kind 3).
 
-**Witnesses:** apps collect a witness from every listed relay that hasn't signed yet. The
-founder's and Verified members' apps witness from a relay queue:
-- they sign only certs that already carry the registrar plus one more relay
-- they never sign one folded name for two holders
-- they run on desktop, or on a phone on Wi-Fi and charging, about 50 a day, and can be turned off
+**Witnesses:** apps collect a witness from every listed relay that hasn't signed yet. The owner's
+keys and Verified members confirm names **peer-to-peer, not through a relay**:
+- the first time they and a contact have both written in their direct chat, their app (holding the
+  root seed) signs a witness for the contact's current name cert (from the contact's `rep` record)
+- it goes to the contact as `rep.confirm`; the contact's app checks it is the sender's and for its
+  own cert, and hands it to a relay with `rep_submit`
+- once per contact and cert; a relay takes a member's witness only when the cert already carries
+  the registrar plus one more relay
 
 There is no cap on witnesses. Apps show a name only with at least one witness besides the
 registrar. A *certificate* view lists every witness and can be exported as a `.veasna-cert` file:
@@ -329,8 +340,9 @@ Badge holders attach their §2.6 certificates.
 **Body fields** (each alone in a note, §4.5):
 - `endorsement`: `{"e": hex, "stamp": hex?, "badges": [hex]?}`. Sent to the subject and to the
   endorser's own devices. The subject keeps it as evidence.
-- `rep`: `{"stamp": hex, "name": hex?, "witnesses": [hex]?}`. Sent to own devices and approved
-  contacts when it changes and once a month.
+- `rep`: `{"stamp": hex, "name": hex?, "witnesses": [hex]?, "confirm": hex?}`. Sent to own devices
+  and approved contacts when it changes and once a month. `confirm` is a witness of the
+  recipient's name cert by the sender (see *Witnesses*), sent once on its own.
 - a contact request or intro MAY carry `rep_stamp: hex` (an optional field, ignored by older apps).
 
 **Score stamps:**
@@ -357,7 +369,7 @@ come from the relays' own records.
   characters, unless switched off).
 - At most 20 results, sorted by level then match, and about 30 searches a minute per caller.
 
-The relay endpoints (ledger, stamps, registrar, witness queue, leases, directory, reports) are
+The relay endpoints (ledger, stamps, registrar, badge certificates, leases, directory, reports) are
 specified in veasna-relay's PROTOCOL.md.
 
 Vectors: `reputation` (test owner seed `0x55`×32, so tests trust that key instead of the real one).
