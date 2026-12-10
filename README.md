@@ -1,0 +1,73 @@
+# veasna-core
+
+**The shared engine of Veasna Messenger Lite**: a private, serverless messenger that works on
+Windows, macOS, Linux, and later Android and iOS.
+
+Your devices talk to your contacts' devices directly. When they can't reach each other, an
+open-source [veasna-relay](https://github.com/veasna-im/veasna-relay) passes encrypted packets
+along, and holds mail for a device that is offline. There is no account server: nobody can read
+your messages or see your contact list.
+
+> **Status: design stage.** The protocol is written ([PROTOCOL.md](PROTOCOL.md), draft 0.2) and
+> its test vectors are in place. The code comes next, following [ROADMAP.md](ROADMAP.md). Good
+> first contributions are listed there.
+
+## What it does
+
+- One identity for each person, backed up as **24 words**. Add phones and computers to it by
+  scanning a QR code.
+- **End-to-end encrypted** 1:1 chats, with replies, edits, deletes, reactions, read receipts,
+  files and pictures.
+- **Add a contact** by link, QR code or an 8-digit code read aloud.
+- **Messages and history on all your devices**, synced device to device.
+- **Works offline-first:** delivers directly on the same Wi-Fi, through relays across the
+  internet, or later from a relay mailbox.
+- **Talks to other apps that speak the same open protocol.**
+
+## How the pieces fit
+
+```
+┌──────────────────┐   ┌──────────────────┐   ┌───────────────────┐
+│  veasna-desktop  │   │  veasna-android  │   │    veasna-ios     │   apps (UI only)
+│  Tauri + SolidJS │   │  Kotlin (later)  │   │   Swift (later)   │
+└────────┬─────────┘   └────────┬─────────┘   └─────────┬─────────┘
+         │ Rust API             │ UniFFI                │ UniFFI
+┌────────┴──────────────────────┴───────────────────────┴─────────┐
+│                     veasna-core (this repo)                      │
+│  identity · contacts · envelopes · transport · sync · storage    │
+└────────────────────────────────┬────────────────────────────────┘
+                                 │ iroh QUIC
+                  ┌──────────────┴──────────────┐
+                  │  veasna-relay (open source) │   relays, mailbox, rendezvous
+                  └─────────────────────────────┘
+```
+
+Details are in [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## Repository map
+
+| Path | What |
+|---|---|
+| [PROTOCOL.md](PROTOCOL.md) | **The wire protocol.** The source of truth. |
+| [test-vectors/](test-vectors/) | Fixed inputs and expected bytes. Every implementation must pass them. |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Crates, modules, threads, storage, FFI |
+| [ROADMAP.md](ROADMAP.md) | Milestones and open tasks |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | How to contribute |
+| [AGENTS.md](AGENTS.md) | Rules for AI coding agents (also read by people) |
+| [SECURITY.md](SECURITY.md) | Reporting vulnerabilities, threat model |
+| [docs/GLOSSARY.md](docs/GLOSSARY.md) | Every term used here, in plain words |
+| [docs/adr/](docs/adr/) | Why things are the way they are |
+
+## Building (once code lands)
+
+```bash
+cargo test                     # unit tests + test vectors
+cargo run -p veasna-cli -- --help
+```
+
+Rust 1.91 or newer.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). The names "Veasna" and "Veasna Messenger" and the logo are not
+covered by the licence: see [TRADEMARKS.md](TRADEMARKS.md).

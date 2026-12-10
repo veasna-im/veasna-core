@@ -1,0 +1,60 @@
+# Roadmap
+
+Each milestone ends with something a person can try. Tasks marked 🟢 are good first issues: they
+are small, self-contained and covered by test vectors.
+
+## M0 — Spec and repo (now)
+
+- [x] PROTOCOL.md draft 0.2 with test vectors
+- [x] Contributor docs, AGENTS.md, ADRs
+- [ ] CI: fmt, clippy, test, vectors, leak check, `cargo deny`
+- [ ] Issue and pull request templates
+
+## M1 — `veasna-proto`: the pure protocol crate
+
+- [ ] 🟢 §2.2–2.3 certificates and revocations
+- [ ] 🟢 §2.5 derived ids and fingerprints
+- [ ] 🟢 24-word phrase ↔ root seed
+- [ ] 🟢 §5 blob encrypt and decrypt
+- [ ] 🟢 §10 relay list verify
+- [ ] §4 envelope seal, open and rewrap
+- [ ] §3.1 contact cards v1 and v2 (add card vectors to the spec)
+- [ ] §3.2 pairing handshake (add vectors)
+- [ ] §6.2 / §7.2 frame codec
+
+**Done when** every vector passes and fuzzing (`cargo fuzz`) of `open`, the card parser and the
+frame decoder has run for an hour without a crash.
+
+## M2 — Two devices talk (`veasna-cli`)
+
+- [ ] SQLCipher store and migrations
+- [ ] iroh endpoint, `hello` and `push`
+- [ ] LAN beacon
+- [ ] Contact request and accept
+- [ ] Outbox and delivery loop
+
+**Done when** `veasna-cli` on two laptops can add each other by link and chat on the same Wi-Fi,
+and across the internet through a public veasna-relay.
+
+## M3 — Multi-device and offline
+
+- [ ] §8 device linking (finalise the spec, then the code and its vectors)
+- [ ] §7 own-device sync, for contacts and history
+- [ ] §9 relay mailbox: passes, register, put, fetch
+- [ ] Delivery reports and read receipts
+
+**Done when** a message sent while Bob's laptop is off arrives when it starts, and a newly linked
+laptop shows the whole chat history.
+
+## M4 — Desktop app (veasna-desktop)
+
+- [ ] Onboarding: create an identity, back up the 24 words, restore
+- [ ] Chats, contacts, add by link, QR code or code
+- [ ] Files and pictures, notifications
+- [ ] Signed builds for Windows, macOS and Linux
+
+**Done when** v0.1 ships as a public beta.
+
+## Later
+
+Post-quantum keys (PROTOCOL §2.4), groups, Android and iOS (UniFFI), voice messages, calls.

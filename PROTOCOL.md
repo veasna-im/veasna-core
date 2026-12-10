@@ -1,0 +1,572 @@
+# Veasna P2P Protocol
+
+| | |
+|---|---|
+| Version | draft 0.2 (2026-12-10) |
+| Status | Draft. Sections 2–7, 9 and 10 describe the protocol that interoperable apps already speak, and are checked by the test vectors. Section 8 is a proposal that nobody has implemented yet. |
+| Wire versions | ALPN `imcloud/p2p/1`, envelope `v: 1`, `hello.v: 1`, relay protocol `imcloud/relay/1` v2–v3 |
+| Test vectors | [`test-vectors/vectors.json`](test-vectors/vectors.json), made by [`test-vectors/vectors.py`](test-vectors/vectors.py) |
+
+This document is the **source of truth** for everything one Veasna device sends to another. Code
+in `veasna-core` follows it, and code review checks against it. If the code and this text disagree,
+one of them is a bug: fix it here first (see §13).
+
+**Reading guide.** If you are new, read §1 (scope) and §2.1 (keys), then §4.2 (sealing): that is
+the heart of the protocol. Every other section builds on those. For the words used here, see
+[docs/GLOSSARY.md](docs/GLOSSARY.md).
+
+**Conventions.** Everything here is normative unless it is marked *Note*. MUST, SHOULD and MAY mean
+what RFC 2119 says. Integers are big-endian. `i64` and `u64` take 8 bytes and `u16` takes 2.
+`‖` is concatenation. `H(x)` is SHA-256. `hex` is lowercase hex unless stated. String literals in
+quotes are ASCII bytes, and `\0` is a zero byte. JSON objects may carry fields in any order.
+
+**About the labels.** The domain-separation labels (`"imcloud-dm-v1\0"` and the like) are fixed
+byte strings. They are kept as they are so that every app speaking this protocol, old and new, can
+talk to every other one. They carry no meaning beyond keeping hashes from different uses apart.
+**New** constructions added from now on use `veasna-` labels (for example §8).
+
+---
+
+## 1. Scope
+
+Veasna Messenger Lite is serverless. Two people's devices talk to each other directly, or through
+an open relay when they can't reach each other. A relay can also hold mail for a device that is
+offline. No server ever sees who talks to whom, or what they say.
+
+| In v0.1 | Later |
+|---|---|
+| Accounts with several devices (§2, §8) | Groups |
+| Adding contacts by link, QR code or 8-digit code (§3) | Voice and video calls |
+| 1:1 messages, replies, edits, deletes, reactions, read receipts, profiles (§4) | Secret chats with a double ratchet |
+| Files and pictures up to 64 MiB (§5) | Post-quantum keys and signatures (§2.4) |
+| Direct QUIC transport, LAN discovery (§6) | |
+| History and contacts on every own device (§7) | |
+| Offline mail on a relay (§9) | |
+
+A receiver MUST ignore envelope kinds and body fields that it does not know (§4.5). So a Lite
+device can sit in the same conversation as a richer app: it reads what it understands and skips
+the rest.
+
+## 2. Identity
+
+### 2.1 Keys
+
+| Key | Algorithm | Lives on | Purpose |
+|---|---|---|---|
+| **Root key** | Ed25519 | every device of the account (encrypted at rest), and as a 24-word phrase on paper | Who you are. It signs device certificates and nothing else. |
+| **Device signing key** | Ed25519 | one device | It signs envelopes. It is also the device's iroh endpoint key (§6.1). |
+| **Device encryption key** | X25519 | one device | Envelope keys are wrapped to it (§4.3). |
+
+The root seed is 32 bytes. It is shown to the user as a **24-word BIP-39 English phrase**: the
+seed is the BIP-39 entropy, with no passphrase and no PBKDF2 stretching. *Note:* this means the
+24 words alone restore the identity on any app that speaks this protocol.
+
+### 2.2 Device certificate (200 bytes)
+
+```
+offset  size  field
+     0    16  "imcloud-dcert-v1"
+    16    32  user_root_pub
+    48    32  device_sign_pub
+    80    32  device_enc_pub
+   112     8  seq             u64, ≥ 1; a higher seq for the same device replaces a lower one
+   120     8  issued_at_ms    i64
+   128     8  expires_at_ms   i64; default issued + 365 days
+   136    64  root_sig        Ed25519(root, bytes 0..136)
+```
+
+A verifier MUST check, in order: the length is 200, the magic and the signature. It then checks
+that `now ≤ expires_at_ms`, where `expires_at_ms` = 0 means "never expires". Last, it checks
+that no revocation for the same root and device exists (§2.3). *Note:* `issued_at_ms` is not
+checked against the clock, so a device with a slow clock still accepts new certificates. Vector: `device_certificate`.
+
+### 2.3 Device revocation (160 bytes)
+
+```
+     0    16  "imcloud-drevk-v1"
+    16    32  user_root_pub
+    48    32  revoked_device_sign_pub
+    80     8  rev_seq         u64, ≥ 1
+    88     8  revoked_at_ms   i64
+    96    64  root_sig        Ed25519(root, bytes 0..96)
+```
+
+A revocation is **sticky**: it never expires, and it beats every certificate for that device,
+whatever their dates. Vector: `device_revocation`.
+
+### 2.4 Post-quantum keys (not in v0.1)
+
+Other apps may attach ML-KEM-768 key records and ML-DSA-65 signatures. Lite v0.1 does **not**
+publish them. Because of that, peers send Lite only classic key wraps (§4.3) and never require a
+post-quantum signature from Lite. A Lite v0.1 receiver ignores the `sender_pq_sig` field. Support
+is planned for v0.2, and this section will then define the key record and the attestations.
+
+### 2.5 Derived values
+
+| Name | Definition | Vector |
+|---|---|---|
+| DM conversation id | `H("imcloud-dm-v1\0" ‖ min(rootA, rootB) ‖ max(rootA, rootB))`, comparing bytes | `dm_conv_uid` |
+| Mailbox tag | `H("imcloud-mailbox-v1\0" ‖ user_root_pub)` | `mailbox_tag_bob` |
+| Device enc id | `H(device_enc_pub)[0..8]` | `device_enc_id_bob` |
+| Identity fingerprint | `H(root_pub)[0..12]` as six groups of 4 uppercase hex, joined by `-` | `identity_fingerprint_alice` |
+| Safety number | `H("imcloud-safety-v1\0" ‖ min ‖ max)[0..16]`, grouped the same way | `safety_number` |
+| Local DM chat id | `1 200 000 000 000 000 + (u64(H("imcloud-p2p-dm-v1\0" ‖ conv_uid)[0..8]) mod 10¹⁴)` | `local_dm_chat_id` |
+
+People compare the **safety number** (in person, or by scanning each other's QR code) to rule out
+a man in the middle. The local chat id names a chat in own-device sync (§7.2), so every device of
+an account gives a chat the same number.
+
+## 3. Contacts
+
+Adding someone takes two steps. First you get their **contact card**: by link, QR code or
+8-digit code. Then you send a **contact request**, and they **accept** it. Until they accept, they
+receive no files from you and can't be flooded: each sender root can have at most one pending
+request.
+
+### 3.1 Contact card
+
+A link is `<prefix><base64url(card)>`, with no padding. Readers MUST accept both prefixes,
+`veasna://contact/` and `imcloud://contact/`, and they also accept a bare base64url string.
+Lite writes `veasna://contact/`. The first byte tells the two layouts apart: `0x49` (`'I'`) is
+v1, and `0x02` is v2.
+
+**v1 (full card: up to 8 devices)**
+
+```
+"ICC1" ‖ root_pub(32) ‖ issued_at_ms(i64) ‖ name_len(1) ‖ name(≤64 B UTF-8)
+‖ n_certs(1, 1..8) ‖ cert(200) × n ‖ ext_len(u16) ‖ ext ‖ signer_pub(32) ‖ sig(64)
+sig = Ed25519(signer, "ImCloud-ContactCard-v1\0" ‖ every byte before sig)
+```
+
+The signer MUST be one of the card's certificates and valid now. Certificates that don't verify
+now are dropped. The card is refused if `issued_at_ms` is more than 10 minutes in the future.
+
+`ext` is a list of TLVs: `tag(1) ‖ len(u16) ‖ value`. Readers skip unknown tags.
+- Tag `0x02`, **device hint**: `device_sign_pub(32) ‖ relay_len(1) ‖ relay_url ‖ n(1) ‖
+  (addr_len(1) ‖ "ip:port")×n`. There are at most 4 hints and 6 addresses each. The hint is kept
+  only for a device that has a valid certificate in the card.
+- Tag `0x01` is used by other apps (a route through an office device). Lite skips it.
+
+**v2 (compact card: the sharing device only, fits a small QR code)**
+
+```
+0x02 ‖ root_pub(32) ‖ device_sign_pub(32) ‖ device_enc_pub(32)
+‖ varint(seq) ‖ varint(cert_issued_at_ms) ‖ varint(E) ‖ root_sig(64)
+‖ varint(card_issued_at_s) ‖ name_len(1) ‖ name ‖ varint(ext_len) ‖ ext ‖ sig(64)
+E = 0 when the certificate never expires, else zigzag(expires − issued) + 1
+sig = Ed25519(device_sign, "ImCloud-ContactCard-v2\0" ‖ every byte before sig)
+```
+
+- **Varints** are LEB128, canonical: no trailing zero groups.
+- **Rebuilding the certificate:** the reader rebuilds the 200-byte certificate from its fields
+  (§2.2) and verifies it.
+- **Compact `ext`:** TLVs are `tag(1) ‖ varint(len) ‖ value`. Tag `0x02` is
+  `url ‖ n(1, ≤3) ‖ addr×n`.
+  - `url` is `flags(1) ‖ len(1) ‖ rest`. Flag bit 0 means `https://` was removed, bit 1 means
+    `http://` was removed, and bit 2 means a trailing `/` was removed.
+  - `addr` is `4 ‖ ip(4) ‖ port(u16)` or `6 ‖ ip(16) ‖ port(u16)`.
+
+### 3.2 Pairing code
+
+This is an 8-digit code read aloud or typed: `SSS NNNNN`.
+
+- **Slot `SSS`:** names a meeting point. Slots 990–999 mean the local network, and other ranges
+  come from relays with the `rendezvous` feature (`rdv_slots` in the relay list, §10). The
+  meeting-point binding is `relay:<endpoint id hex>` or `lan`.
+- **Secret `NNNNN`:** never leaves the two devices. A code lives for 180 s.
+
+Protocol (each message base64, standard alphabet):
+
+```
+binding = "ImCloud-Pair-v1" ‖ "|" ‖ place_binding ‖ "|" ‖ slot as 3 digits
+A = creator (shows the code), B = joiner (types it)
+SPAKE2, Ed25519 group (as in the RustCrypto `spake2` 0.4 crate):
+  idA = binding ‖ "|creator", idB = binding ‖ "|joiner", password = secret as 5 digits
+1. both send   0x01 ‖ spake2_message
+2. K = SPAKE2 key; k_role = HKDF-SHA256(salt = binding, ikm = K, info = "ImCloud-Pair-v1 card " ‖ role) → 32
+3. both send   0x01 ‖ ChaCha20-Poly1305(k_own_role, nonce = 0¹², card_link_utf8, aad = binding)
+```
+
+A wrong secret makes the card fail to open. The meeting point accepts only one joiner for each
+slot, so a guesser gets one try in 100 000. Relay messages for slots are defined in
+veasna-relay's PROTOCOL.md ("rendezvous").
+
+### 3.3 Request and accept
+
+Both are carried by an `edit` envelope with **no** `edit_target_id` (§4.5):
+
+| Field | Body |
+|---|---|
+| `contact_request` | `{note: string ≤ 200 chars, certs_hex: [cert hex]}` |
+| `contact_accept` | `{certs_hex: [cert hex]}` |
+
+A receiver keeps at most **one** pending request for each sender root. It answers `need` with no
+blobs for a sender it has not approved (§6.2), and it drops requests from roots the user blocked.
+
+## 4. Envelopes
+
+Every message, edit, reaction and control note between devices is an **envelope**: signed by the
+sending device, encrypted once, and with its key wrapped for each receiving device. Relays and
+mailboxes store and forward envelopes without being able to read them.
+
+### 4.1 Structure
+
+```json
+{ "v": 1, "id": "…", "kind": "message",
+  "conv_uid": "64 hex", "mailbox_tag": "64 hex",
+  "hlc_ms": 0, "random_id": 0, "expires_at_ms": 0,
+  "recipients": [ { "device_enc_id": "16 hex", "ephemeral_pub": "64 hex",
+                    "nonce": "24 hex", "wrapped_cek": "96 hex" } ],
+  "payload_nonce": "24 hex", "ciphertext": "hex" }
+```
+
+| Field | Meaning |
+|---|---|
+| `kind` | `message`=1, `edit`=2, `delete`=3, `reaction`=4, `cert`=5, `revocation`=6, `group_event`=7. The number is the **kind tag**, used in hashes. Lite v0.1 sends 1–4. |
+| `conv_uid` | The conversation (§2.5) |
+| `mailbox_tag` | The recipient's mailbox (§2.5). For an own-device note it is the sender's own mailbox. |
+| `hlc_ms` | A hybrid logical clock: `max(now_ms, last_hlc_ms + 1)` |
+| `random_id` | A random i64 chosen by the sender. (sender root, conv, random_id) names a message. |
+| `expires_at_ms` | Relays may drop the envelope after this. 0 means sticky. Lite uses `hlc_ms + 30 days`. |
+| `id` | Below. Vector: `envelope.envelope.id`. |
+
+```
+id = hex(H("imcloud-env-id-v1\0" ‖ v(1) ‖ kind_tag(1)
+          ‖ conv_uid_hex ‖ "\0" ‖ mailbox_tag_hex ‖ "\0"
+          ‖ hlc_ms ‖ random_id ‖ expires_at_ms
+          ‖ payload_nonce_hex ‖ "\0" ‖ ciphertext_hex))
+```
+
+The hex fields are hashed **as their ASCII text**. The serialized envelope MUST be ≤ 64 KiB.
+
+### 4.2 Sealing
+
+```
+1. sig_input = "imcloud-env-sig-v1\0" ‖ kind_tag ‖ conv_uid ‖ mailbox_tag ‖ hlc_ms ‖ random_id ‖ body_json
+   sender_sig = Ed25519(device_sign_sk, sig_input)
+2. inner = {"sender_cert": hex(cert), "sender_sig": hex(sender_sig), "body": <body_json, verbatim>}
+3. CEK = random 32 bytes; payload_nonce = random 12 bytes
+   aad = "imcloud-env-v1\0" ‖ kind_tag ‖ conv_uid ‖ mailbox_tag ‖ hlc_ms ‖ random_id ‖ expires_at_ms
+   ciphertext = ChaCha20-Poly1305(CEK, payload_nonce, inner, aad)
+4. for each distinct recipient device_enc_pub: recipients += wrap(CEK)   (§4.3)
+```
+
+In step 1, `conv_uid` and `mailbox_tag` are the raw 32 bytes, **not** hex. The recipients are
+every valid device of every recipient root, **plus every other device of the sender's own
+account**, so a message shows up on all your devices. Vector: `envelope`.
+
+### 4.3 Key wrap
+
+```
+eph = fresh X25519 key pair
+ss  = X25519(eph_sk, recipient_enc_pub)          reject if all-zero (low-order point)
+KEK = HKDF-SHA256(salt = "imcloud-env-wrap-v1", ikm = ss, info = eph_pub ‖ recipient_enc_pub) → 32
+wrapped_cek = ChaCha20-Poly1305(KEK, nonce = random 12, CEK, aad = conv_uid ‖ mailbox_tag ‖ device_enc_id)
+```
+
+*Note:* other apps may send a hybrid wrap, in which `ephemeral_pub` is 1 120 bytes long (it adds
+an ML-KEM-768 ciphertext). Lite v0.1 publishes no ML-KEM key, so it never receives one. A
+receiver MUST tell the two kinds apart by length and MAY reject the long kind.
+
+### 4.4 Opening
+
+1. Check the structure: `v == 1`, the id recomputes, and the size limit.
+2. Find the `recipients` entry whose `device_enc_id` is this device's own, then unwrap the CEK and
+   decrypt. Decrypt on a copy: nothing is stored unless every check passes.
+3. Parse `inner` while **keeping the exact bytes of `body`**. Verify `sender_cert` against a known
+   root (§2.2), then verify `sender_sig` over those exact bytes. **Never re-encode the body before
+   checking:** a field this app doesn't know would change the bytes and break the signature.
+4. Check that the sender's root may write here. The sender is a party to `conv_uid`, or it is your
+   own account. A contact request is the only thing allowed from a stranger.
+
+### 4.5 Body fields
+
+The body is JSON. Unknown fields MUST be ignored. Fields Lite v0.1 sends or reads:
+
+| Field | Type | Carried by | Meaning |
+|---|---|---|---|
+| `text` | string | `message`, `edit` | The text (the envelope size limit applies) |
+| `reply_to_id` | i64 | `message` | The `random_id` being answered |
+| `sender_name` | string | `message` | Display name hint before a profile arrives |
+| `p2p_only` | bool | every 1:1 envelope | Always `true` in Lite |
+| `blob` | object | `message` | An attachment (§5) |
+| `edit_target_id` | string | `edit` | The envelope id being edited. Absent means a **note** (below). |
+| `delete_target_id` | string | `delete` | The envelope id to delete |
+| `reaction_target_id`, `reaction_emoji` | string | `reaction` | The message reacted to, and the emoji |
+| `read_up_to_ms` | i64 | note | "I read this chat up to this time" |
+| `profile` | `{display_name, avatar?: blob, updated_ms}` | note | Newest `updated_ms` wins |
+| `contact_request`, `contact_accept` | §3.3 | note | |
+| `p2p_sync` | §7.1 | note to own mailbox | Contacts on all own devices |
+| `mailbox_helper` | §9.3 | note | Where my offline mail waits |
+| `delivery_report` | `{device, items:[{env_id, random_id, via, at_ms}]}` | note | "These reached this device". At most 200 items. |
+
+A **note** is an `edit` envelope with no `edit_target_id`. Notes carry control data that older
+apps can safely ignore.
+
+**The one-field rule.** A body field added to the protocol later MUST travel **alone** in a note of
+its own. An app that doesn't know the field then ignores one note, and keeps reading everything
+else.
+
+## 5. Attachments
+
+```
+file_key = random 32 bytes
+blob = "ICBL" ‖ total_len(u64) ‖ chunk_0 ‖ chunk_1 ‖ …
+chunk_i = ChaCha20-Poly1305(file_key, nonce = 0⁴ ‖ u64(i), plain[i·65536 .. (i+1)·65536],
+          aad = "imcloud-blob-v1\0" ‖ total_len(u64) ‖ u64(i) ‖ final(1))
+```
+
+- **Empty file:** one empty chunk with `final = 1`.
+- **Limit:** a blob is at most 64 MiB.
+- **Addressing:** a blob is addressed by `sha256 = H(blob)`.
+- **Body:** a message points at a blob with
+  `blob: {sha256_hex, size, mime_type, file_name, file_key_hex}`.
+- **Determinism:** blobs are built the same way every time. Any device that holds the file and its
+  key rebuilds the identical blob, which own-device sync relies on (§7.2).
+
+Vectors: `blob`, `blob.empty_file_hex`.
+
+## 6. Direct transport
+
+### 6.1 Endpoint
+
+Every device runs one **iroh** QUIC endpoint (iroh 1.x). Its endpoint secret key **is the device
+signing key**. The ALPN is `imcloud/p2p/1`. QUIC's TLS handshake proves the key. The certificate
+in `hello` ties that key to the account.
+
+### 6.2 Frames
+
+Each exchange uses one bidirectional stream, opened by the dialer.
+
+```
+frame = type(1) ‖ len(u32) ‖ payload
+type 1  JSON, ≤ 16 MiB, tagged by "t" (snake_case)
+type 2  blob: sha256(32) ‖ bytes, ≤ 100 MiB + 64
+```
+
+**Delivering envelopes:**
+
+```
+dialer                                   receiver
+hello {v:1, cert_hex, relay_list?, app?, hint?}  →
+                     ← hello_ok {cert_hex, relay_list?, app?, hint?}  |  refused {reason}
+push {envelopes: [≤500]}                 →
+                     ← need {blobs: [sha256 hex]}
+blob × n (≤ 64), blobs_done              →
+                     ← ack {accepted}
+```
+
+The receiver MUST check that the certificate's `device_sign_pub` equals the QUIC remote endpoint
+id. It MUST refuse blocked roots, and it asks no blobs from unapproved senders. `hint` is
+`{relay, addrs[≤6]}`: where to dial this device next time without a lookup. `relay_list` passes on
+the sender's newest signed relay list (§10).
+
+### 6.3 LAN beacon
+
+The beacon goes to UDP multicast `239.255.73.77:49737` every 20 s:
+
+```
+"ICP1" ‖ tag(16) ‖ quic_port(u16)
+tag = H("ImCloud-P2PBeacon-v1\0" ‖ device_sign_pub ‖ i64(floor(now_ms / 86 400 000)))[0..16]
+```
+
+Only someone who already knows the device key (a contact or an own device) recognises the tag,
+and the tag changes every UTC day. Receivers also try the day before and the day after, to allow for
+clock skew. Vector: `beacon`.
+
+### 6.4 Finding a device
+
+Try these in order: a fresh `hint` from an earlier `hello`, then the LAN beacon, then device hints
+from the contact card, then a pkarr lookup at relays with the `dns` feature. A device publishes
+its home relay through pkarr and holds a connection to that home relay. *Note:* iroh closes an
+idle connection to a non-home relay after 60 s. Keep connections that you reuse warm.
+
+## 7. Own-device sync
+
+### 7.1 Contacts
+
+A `p2p_sync` note goes to your own mailbox (every own device is a recipient):
+
+```
+{ entries: [ {root_hex, display_name, contact_name, contact, blocked, approved,
+              certs_hex: [..], updated_ms} ],
+  archived: [ {chat_id, archived, updated_ms} ] }
+```
+
+The newest `updated_ms` wins for each root, and for each chat.
+
+### 7.2 History
+
+These frames are exchanged **only** between two devices of the same root: both certificates in
+`hello` and `hello_ok` must carry the same `user_root_pub`.
+
+```
+sync_offer {chats: [{chat_id, ids: [env id], hlcs: [hlc_ms]}], since_ms}  →
+           ← sync_reply {envelopes: [..], want: [env id]}
+sync_wanted {envelopes: [..]}             →
+           ← ack {accepted}
+fetch_blobs {blobs: [{sha256_hex, file_key_hex, file_name}] ≤ 32}  →
+           ← blob × n, blobs_done
+```
+
+- **`since_ms`:** the dialer's history window. 0 means everything, and a phone may keep less.
+- **Rewrap:** the answering device can open each envelope it sends, so it adds a wrap of the
+  **same** CEK for the other device to `recipients`. The id, ciphertext and signature stay
+  unchanged. The receiver opens and verifies the envelope exactly as if it had been a recipient
+  from the start.
+- **Blobs:** the answering device rebuilds them from its decrypted copy (§5).
+
+## 8. Linking a new device (proposal)
+
+> **Status: proposal.** No app has implemented this yet. Labels and frames may change before
+> v0.1 ships. Once implemented, vectors are added and this note is removed.
+
+**Goal:** add a phone or computer to your account by scanning a QR code, the way Telegram does,
+without a server and without typing the 24 words.
+
+1. **New device N** makes its device keys and opens a pairing slot (§3.2) at a rendezvous relay,
+   or on the LAN. It shows a QR code:
+   `veasna://link/<base64url(0x01 ‖ slot(u16) ‖ secret(32) ‖ endpoint_id(32))>`, with
+   `endpoint_id` all zeros for the LAN. Typing an 8-digit code instead is also allowed, with the
+   usual 5-digit secret.
+2. **Existing device E** scans or types it. Both run the §3.2 handshake with:
+   - `binding = "veasna-link-v1|" ‖ place_binding ‖ "|" ‖ slot`
+   - HKDF info `"veasna-link-v1 creator"` / `"veasna-link-v1 joiner"`
+   - the 32-byte secret, hex-encoded, as the password (or the 5 digits)
+3. **N → E:** `link_request {device_sign_pub, device_enc_pub, device_name, app}`, sealed.
+4. **E** shows "Link *Pixel 9* to your account?" with both devices' 4-emoji code. This code is
+   derived as `H("veasna-link-v1 sas" ‖ K)[0..4]`, indexed into the 64-emoji table in
+   docs/GLOSSARY.md, and N shows the same code.
+5. **On Approve, E → N:** `link_grant {cert_hex, root_seed_hex, p2p_sync, relay_list}`, sealed.
+   The certificate is signed by the root (seq = 1, 365 days).
+6. **N checks the grant:**
+   - `root_seed` derives the root in `cert`
+   - the certificate names N's own keys
+   
+   It then stores everything and sends a `cert` envelope (kind 5, sticky) to its own mailbox and
+   to every approved contact. It starts §7.2 with E.
+
+Each direction sends exactly one sealed message, so the all-zero nonce is safe here.
+
+*Note:* the grant carries the root seed, so every linked device can link the next one, as in
+Telegram. Revoking a device (§2.3) stops others from trusting it. It cannot take back the seed,
+though: if a device is lost, move to a new root (a future section).
+
+## 9. Offline mail on a relay
+
+When a peer is offline, envelopes wait in a **secured mailbox** on a veasna-relay (relay list
+feature `relay_mailbox`). The relay keeps them for the recipient, but it can't read them and it
+can't tell who sent them. The wire messages are in veasna-relay's PROTOCOL.md ("Version 2");
+this section covers how devices use them.
+
+### 9.1 Contact passes
+
+For each approved contact, a device makes a **pass**: a random Ed25519 seed. It sends that seed to
+the contact **alone**, in its own copy of the `mailbox_helper` note (`pass_hex`). The relay is
+given only the passes' public keys. So the relay knows "someone with a valid pass may drop mail
+here", and never who the contacts are. To revoke a contact, drop that pass.
+
+### 9.2 Own mailbox
+
+Each device registers on up to **2** relay mailboxes (the first relays in the list that offer
+`relay_mailbox`, so all devices of an account pick the same ones):
+
+```
+hello(v2) → welcome {challenge(32)}
+register {cert, sig = Ed25519(device_sign, "imcloud-relay-register-v1\0" ‖ relay_endpoint_id ‖ challenge),
+          pass_pubs: [..]}
+then fetch / ack, and wait (25 s) in turn
+```
+
+A device registers again when its passes change, and once a day. The relay forgets a
+registration after 30 days without use.
+
+### 9.3 Telling contacts
+
+```
+mailbox_helper {agent_pub_hex: "", node_id_hex: "", relay_url: "", updated_ms,
+                relay_mailboxes: [{relay_url, endpoint_id_hex}] (≤ 2), pass_hex (only in that contact's copy)}
+```
+
+The note is sent again whenever the list changes. (Empty helper fields are used by other apps.)
+
+### 9.4 Sending
+
+`put` up to 16 envelopes per frame (each ≤ 256 KiB), signed with the pass the **recipient** gave
+you. Both `ok` and `duplicate` mean delivered. Relays hold envelopes only, never blobs: a file in
+mail that arrives this way is fetched later from the sender's device or another own device.
+
+## 10. Relays and the relay list
+
+A relay is a **veasna-relay**: an iroh relay that keeps full iroh compatibility and adds extra
+features. Lite uses only relays from the signed list, plus relays the user adds. Plain public iroh
+relays are **off** by default.
+
+**Signed relay list:**
+
+```json
+{ "v": 1, "key": "ed25519 pub hex", "list": "<JSON string, exactly as signed>", "sig": "hex" }
+list = {"seq", "issued_at_ms", "expires_at_ms" (0 = never), "relays": [ {url, name, features?, endpoint?, dns?, rdv_slots?} ]}
+sig  = Ed25519(key, "imcloud-relay-list-v1\0" ‖ list)
+```
+
+**Who signs it.** Only the project owner holds the signing key, and only the owner can add,
+remove or reorder relays in the list. Official builds have the owner's public key built in. A fork
+may build in its own key, but then it no longer follows the official list.
+
+Accept a list only if **all** of these hold:
+- `key` is built into the app
+- the signature verifies
+- `seq` is higher than the list in use
+- it has not expired
+- it is not dated more than a day ahead
+
+Pass it on to every peer in `hello` and `hello_ok`. Fetch it from `https://<relay host>/relays.json`
+every 6 hours. Vector: `relay_list`.
+
+| Feature | Meaning |
+|---|---|
+| `relay_mailbox` + `endpoint` | Secured mailbox on (§9) |
+| `rendezvous` + `rdv_slots` | Pairing slots (§3.2, §8) |
+| `dns` + `dns` URL | pkarr address lookup (§6.4) |
+| `qad` | QUIC address discovery on UDP 7842 |
+
+A relay advertises what it supports at `GET /veasna/v1/caps`. The old path, `/imcloud/v1/caps`,
+stays.
+
+## 11. Limits
+
+| Item | Limit |
+|---|---|
+| Envelope (serialized) | 64 KiB |
+| Blob | 64 MiB (direct: 100 MiB frame) |
+| Envelopes per `push` | 500 |
+| Blobs per `push` | 64 |
+| Contact request note | 200 characters |
+| Certificates per card | 8 |
+| Display name | 64 bytes |
+| Relay mailboxes per account | 2 |
+| Envelopes per mailbox `put` | 16, each ≤ 256 KiB |
+
+## 12. Time
+
+Clocks drift. Cards dated more than **10 minutes** ahead are refused, and the beacon allows one
+day either way. The
+HLC (§4.1) keeps a device's own envelopes in order even when its clock steps back.
+
+## 13. Changing this protocol
+
+1. Open an issue labelled `protocol` that describes the change and the compatibility story.
+2. Change this document and `test-vectors/` **first**, in the same pull request as the code.
+3. Additive changes need an optional field, the one-field rule (§4.5), and must be ignored when
+   unknown. They need no version bump.
+4. Breaking changes need a new ALPN or a new `v`. Devices MUST keep speaking the old one for at
+   least 12 months.
+5. Add a line to the changelog below.
+
+## Changelog
+
+| Date | Change |
+|---|---|
+| 2026-12-10 | Draft 0.2: full card layouts, pairing, vectors, link proposal (§8), PQ deferred (§2.4). |
+| 2026-12-10 | Draft 0.1: first outline. |
