@@ -190,7 +190,8 @@ now are dropped. The card is refused if `issued_at_ms` is more than 10 minutes i
 `ext` is a list of TLVs: `tag(1) ‖ len(u16) ‖ value`. Readers skip unknown tags.
 - Tag `0x02`, **device hint**: `device_sign_pub(32) ‖ relay_len(1) ‖ relay_url ‖ n(1) ‖
   (addr_len(1) ‖ "ip:port")×n`. There are at most 4 hints and 6 addresses each. The hint is kept
-  only for a device that has a valid certificate in the card.
+  only for a device that has a valid certificate in the card. Addresses in a card MUST be public
+  addresses, never private LAN addresses (§7.3, privacy rule).
 - Tag `0x01` is used by other apps (a route through an office device). Lite skips it.
 
 **v2 (compact card: the sharing device only, fits a small QR code)**
@@ -344,6 +345,7 @@ The body is JSON. Unknown fields MUST be ignored. Fields Lite v0.1 sends or read
 | `contact_request`, `contact_accept` | §3.3 | note | |
 | `p2p_sync` | §7.1 | note to own mailbox | Contacts on all own devices |
 | `mailbox_helper` | §9.3 | note | Where my offline mail waits |
+| `net_hint` | object | note to own mailbox, own devices only | Same-LAN path (§7.3) |
 | `honour_certs` | [cert hex] | note | Honour badges (§2.6) |
 | `delivery_report` | `{device, items:[{env_id, random_id, via, at_ms}]}` | note | "These reached this device". At most 200 items. |
 
@@ -438,7 +440,8 @@ blob × n (≤ 64), blobs_done              →
 
 The receiver MUST check that the certificate's `device_sign_pub` equals the QUIC remote endpoint
 id. It MUST refuse blocked roots, and it asks no blobs from unapproved senders. `hint` is
-`{relay, addrs[≤6]}`: where to dial this device next time without a lookup. `relay_list` passes on
+`{relay, addrs[≤6]}`: where to dial this device next time without a lookup. In a `hello` or
+`hello_ok` to a device of **another** account, `addrs` MUST hold only public addresses (§7.3). `relay_list` passes on
 the sender's newest signed relay list (§10).
 
 ### 6.3 LAN beacon
@@ -495,6 +498,51 @@ fetch_blobs {blobs: [{sha256_hex, file_key_hex, file_name}] ≤ 32}  →
   unchanged. The receiver opens and verifies the envelope exactly as if it had been a recipient
   from the start.
 - **Blobs:** the answering device rebuilds them from its decrypted copy (§5).
+
+### 7.3 Same-LAN direct path between own devices
+
+Two devices of one account on the same network should talk over the LAN, not through a relay
+across the world. To find each other, they tell **only their own devices** their private
+addresses.
+
+**1. Online report.** A note to your own mailbox, sealed **only to your own device keys**, with
+this field alone (§4.5):
+
+```json
+"net_hint": { "v": 1,
+              "device": "<sending device signing key, hex>",
+              "lan": [ { "ip": "<address>", "prefix": 24, "port": 4242 } ],
+              "relay": "<home relay URL; omitted when empty>",
+              "at_ms": 0 }
+```
+
+- `lan` has at most 4 entries. Each one is a private IPv4 address (RFC 1918), a CGNAT address
+  (100.64.0.0/10) or an IPv6 ULA (fc00::/7). Loopback, link-local and public addresses are never
+  allowed.
+- A device sends the note when its address set or home relay changes (it checks every 3 s), and
+  every 12 h anyway.
+
+**2. Keeping it.** A receiver keeps a hint only when both of these hold:
+- the sender certificate's root equals the receiver's own root
+- `device` is the key that signed the envelope
+
+It keeps the newest hint per device (by `at_ms`) and ignores hints older than 24 h.
+
+**3. Match.** A peer's entry counts when it lies on a subnet this device is also on, using the
+shorter of the two prefixes. A match only means a dial is worth trying.
+
+**4. Probe.** A QUIC dial (ALPN `imcloud/p2p/1`, §6.1) to the matching IPs only, with no relay in
+the address. The limit is 1.5 s, and the selected path must be an IP path. On failure, retry after
+60 s, or at once when a new hint arrives.
+
+**5. LAN direct.** Once a probe succeeds, all traffic to that device dials the IP directly with no
+relay: pushes, own-device sync and own blobs. A kept relay-path connection to it is closed and
+redialled. Re-check every 60 s. The LAN path ends after 2 failed direct dials in a row, or when
+this device's local networks change.
+
+**6. Privacy rule.** Private LAN addresses go **only** to the account's own devices. Contact cards
+(§3.1) and the `hello` / `hello_ok` `hint` (§6.2) sent to any other account carry only the relay
+and public addresses.
 
 ## 8. Linking a new device (proposal)
 
@@ -664,6 +712,7 @@ HLC (§4.1) keeps a device's own envelopes in order even when its clock steps ba
 
 | Date | Change |
 |---|---|
+| 2026-12-10 | §7.3 same-LAN direct path between own devices (`net_hint`), and the privacy rule for private addresses in cards and hints. |
 | 2026-12-10 | §4.6 profile: name, picture (≤ 512 KB, metadata stripped), reserved `username`; `parts` noted in §5. |
 | 2026-12-10 | §9.5 how long relay mail waits: 30 days unfetched; late copies of collected mail answered `duplicate` for 7 days. |
 | 2026-12-10 | §2.6 honour badges (`veasna-honour-v1`) with a test vector. |
