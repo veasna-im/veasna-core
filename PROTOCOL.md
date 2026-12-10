@@ -116,6 +116,52 @@ People compare the **safety number** (in person, or by scanning each other's QR 
 a man in the middle. The local chat id names a chat in own-device sync (§7.2), so every device of
 an account gives a chat the same number.
 
+### 2.6 Honour badges
+
+The project owner gives a person a **badge** ("Tester", "Supporter", "Contributor") with a signed
+certificate. A badge is **permanent**: it never expires and can't be revoked. Something given over
+P2P can't be taken back.
+
+```
+offset  size  field
+     0    16  "veasna-honour-v1"
+    16    32  subject root pub        the person who holds the badge
+    48     4  badges        u32       bit 0 Tester, bit 1 Supporter, bit 2 Contributor; others reserved
+    52     8  serial        u64       random
+    60     8  issued_at_ms  u64       ≤ i64::MAX
+    68    32  issuer root pub
+   100    64  sig           strict Ed25519 (RFC 8032 cofactorless, canonical encodings) by issuer over bytes 0..100
+```
+
+A receiver MUST check all of the following:
+- the length is 164
+- the magic matches
+- the issuer is a **trusted issuer**
+- the strict signature verifies
+- at least one known badge bit is set
+
+Reserved bits are covered by the signature but not shown. A person's badges are the OR of the
+known bits of every valid certificate for their root. Show one icon for each badge.
+
+**Trusted issuer.** Only the project owner's root key:
+`1b78e5450cc1297f6e4b9f9b0d1b04019755f316bb85e68734afac011ae2bdcf`
+(fingerprint `732F-F2E7-A306-A894-62E6-5916`, §2.5).
+
+**Transport.** The certificates travel in the body field `honour_certs: [cert hex]`, **alone** in
+a note (§4.5). They are sent to your own devices and your approved contacts, the same way device
+certificates are. A receiver keeps every valid certificate, whoever sent it. The owner gives a
+badge by sending its certificate to the subject.
+
+**Backup file** (`.veasna-badge`, text):
+- It may start with header lines (`Badges:`, `For:`, `Issued:`, `Signed by:`). Readers ignore
+  them on import.
+- Then one or more blocks: `-----BEGIN VEASNA BADGE CERTIFICATE-----`, the 164 bytes in base64
+  (64 characters per line), then `-----END VEASNA BADGE CERTIFICATE-----`.
+- A bare 328-character hex string is also accepted.
+
+Vector: `honour_badge`. The vector uses a test issuer (seed `0x11`×32), so its verification test
+trusts that test key instead of the owner's.
+
 ## 3. Contacts
 
 Adding someone takes two steps. First you get their **contact card**: by link, QR code or
@@ -298,6 +344,7 @@ The body is JSON. Unknown fields MUST be ignored. Fields Lite v0.1 sends or read
 | `contact_request`, `contact_accept` | §3.3 | note | |
 | `p2p_sync` | §7.1 | note to own mailbox | Contacts on all own devices |
 | `mailbox_helper` | §9.3 | note | Where my offline mail waits |
+| `honour_certs` | [cert hex] | note | Honour badges (§2.6) |
 | `delivery_report` | `{device, items:[{env_id, random_id, via, at_ms}]}` | note | "These reached this device". At most 200 items. |
 
 A **note** is an `edit` envelope with no `edit_target_id`. Notes carry control data that older
@@ -568,5 +615,6 @@ HLC (§4.1) keeps a device's own envelopes in order even when its clock steps ba
 
 | Date | Change |
 |---|---|
+| 2026-12-10 | §2.6 honour badges (`veasna-honour-v1`) with a test vector. |
 | 2026-12-10 | Draft 0.2: full card layouts, pairing, vectors, link proposal (§8), PQ deferred (§2.4). |
 | 2026-12-10 | Draft 0.1: first outline. |

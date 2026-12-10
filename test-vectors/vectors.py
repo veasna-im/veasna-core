@@ -133,6 +133,10 @@ def main():
     rl = {"v": 1, "key": ed_pub(rl_seed).hex(), "list": list_str,
           "sig": ed_sign(rl_seed, b"imcloud-relay-list-v1\0" + list_str.encode()).hex()}
     day = T0 // DAY
+    hb_issuer = b"\x11" * 32
+    hb_body = (b"veasna-honour-v1" + b"\x22" * 32 + struct.pack(">I", 5) + ube8(0x0102030405060708)
+               + ube8(1765000000000) + ed_pub(hb_issuer))
+    honour = hb_body + ed_sign(hb_issuer, hb_body)
     out = {
         "_note": "Inputs are fixed test keys. Never use them for anything else.",
         "keys": {
@@ -164,6 +168,8 @@ def main():
         "beacon": {"device_sign_pub": ed_pub(a_sign).hex(), "now_ms": T0, "utc_day": day,
                    "tag": H(b"ImCloud-P2PBeacon-v1\0", ed_pub(a_sign), be8(day))[:16].hex()},
         "relay_list": {"signing_seed": rl_seed.hex(), "document": rl},
+        "honour_badge": {"input": "test issuer seed 11 x 32, subject key 22 x 32, badges 5 (Tester + Contributor), serial 0x0102030405060708, issued_at_ms 1765000000000",
+                         "issuer_pub": ed_pub(hb_issuer).hex(), "hex": honour.hex()},
     }
     print(json.dumps(out, indent=2))
 

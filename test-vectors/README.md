@@ -22,6 +22,7 @@ python3 test-vectors/vectors.py | diff - test-vectors/vectors.json && echo OK
 | `blob` | §5 (a 3-chunk file and an empty file) |
 | `beacon` | §6.3 |
 | `relay_list` | §10 |
+| `honour_badge` | §2.6 |
 
 Cross-checked on 2026-12-10: a second, independent implementation of the protocol reproduces every
 entry.
