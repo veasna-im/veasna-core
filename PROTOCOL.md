@@ -543,6 +543,22 @@ The note is sent again whenever the list changes. (Empty helper fields are used 
 you. Both `ok` and `duplicate` mean delivered. Relays hold envelopes only, never blobs: a file in
 mail that arrives this way is fetched later from the sender's device or another own device.
 
+### 9.5 How long mail waits
+
+- A relay keeps unfetched mail for its `mail_ttl_days` setting. The relays in the official list
+  keep it for **30 days**.
+- After the owner fetches and acknowledges an envelope, the relay deletes it. It still remembers
+  the envelope's `fetched` stamp for **7 days**, and a `put` of the same envelope in that time is
+  answered `duplicate`.
+- Late copies (a sender's retry, or a helper device passing on mail it couldn't deliver) are
+  therefore neither stored nor fetched twice.
+- A sender treats `duplicate` as delivered (§9.4).
+
+**Anyone with a pass may hand mail on.** A `put` needs only a valid pass for the mailbox, not a
+registration. So another device that holds mail for you may put it in your relay mailbox and
+then forget it, as long as you gave that device a pass. One example is an always-on device on
+your office network. The relay protocol is the same as for a contact.
+
 ## 10. Relays and the relay list
 
 A relay is a **veasna-relay**: an iroh relay that keeps full iroh compatibility and adds extra
@@ -615,6 +631,7 @@ HLC (§4.1) keeps a device's own envelopes in order even when its clock steps ba
 
 | Date | Change |
 |---|---|
+| 2026-12-10 | §9.5 how long relay mail waits: 30 days unfetched; late copies of collected mail answered `duplicate` for 7 days. |
 | 2026-12-10 | §2.6 honour badges (`veasna-honour-v1`) with a test vector. |
 | 2026-12-10 | Draft 0.2: full card layouts, pairing, vectors, link proposal (§8), PQ deferred (§2.4). |
 | 2026-12-10 | Draft 0.1: first outline. |

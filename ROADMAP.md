@@ -60,3 +60,7 @@ laptop shows the whole chat history.
 ## Later
 
 Post-quantum keys (PROTOCOL §2.4), groups, Android and iOS (UniFFI), voice messages, calls.
+
+**Quick Drop**: send files and folders to your own devices (accepted automatically) and to
+contacts (who are asked first), over the local network only, like AirDrop. It will be specced in
+PROTOCOL.md once its wire format is final.
