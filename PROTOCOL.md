@@ -119,8 +119,9 @@ an account gives a chat the same number.
 ### 2.6 Honour badges
 
 The project owner gives a person a **badge** ("Tester", "Supporter", "Contributor") with a signed
-certificate. A badge is **permanent**: it never expires and can't be revoked. Something given over
-P2P can't be taken back.
+certificate. Badges never expire. The **newest** certificate for a person decides their badges, so
+the owner takes a badge back by signing a newer certificate without it; one with no badges takes
+them all back.
 
 ```
 offset  size  field
@@ -138,7 +139,6 @@ A receiver MUST check all of the following:
 - the magic matches
 - the issuer is a **trusted issuer**
 - the strict signature verifies
-- at least one known badge bit is set
 
 | Bit | Badge | Kind |
 |---|---|---|
@@ -166,10 +166,22 @@ Tester, Supporter and Contributor. Verified and Official exclude each other.
 
 **Keeping them visible.** A holder sends its whole certificate set again to its own devices and
 its contacts whenever the set changes, and once a month.
+Reserved bits are covered by the signature but not shown. A person's badges are the known bits of
+their **newest** valid certificate: the highest `issued_at_ms`, then the highest `serial`, then the
+greater bytes, so every app and relay picks the same one, whichever trusted issuer signed it. A
+certificate with no known bits is valid and means "no badges". Keep and pass on older certificates
+too. Show one icon for each badge.
 
-**Trusted issuer.** Only the project owner's root key:
+**Kept by the relays:** Veasna Relays with the `reputation` feature keep every certificate from a
+trusted issuer (at most 32 a person), sync them, and answer `rep_badges` with a person's set. Apps
+hand newly signed certificates to them and ask for their contacts' sets from time to time, so a
+holder can't hide a badge being taken back.
+
+**Trusted issuers.** The project owner's root key
 `1b78e5450cc1297f6e4b9f9b0d1b04019755f316bb85e68734afac011ae2bdcf`
-(fingerprint `732F-F2E7-A306-A894-62E6-5916`, §2.5).
+(fingerprint `732F-F2E7-A306-A894-62E6-5916`, §2.5) and its offline backup
+`e8f1c73da90a18468e304460297046eb258e789ea2b712ed7df84564e5adb9d1`
+(`7664-AF40-917B-55F8-3212-CC7B`).
 
 **Transport.** The certificates travel in the body field `honour_certs: [cert hex]`, **alone** in
 a note (§4.5). They are sent to your own devices and your approved contacts, the same way device
@@ -185,6 +197,208 @@ badge by sending its certificate to the subject.
 
 Vectors: `honour_badge` (Tester + Contributor) and `honour_badge_official` (bit 4). The vector uses a test issuer (seed `0x11`×32), so its verification test
 trusts that test key instead of the owner's.
+
+### 2.7 Reputation, `@@usernames` and the member directory
+
+Status: **locked** 2026-12-10 (ImCloud Issue #444). Veasna Messenger Lite and ImCloud share every
+record below byte for byte; veasna-relay implements the relay side.
+
+People earn **points** when others **endorse** them. Points raise a person's **level**. A higher
+level unlocks bigger relay limits, a `@@username` and a place in the **member directory**. The
+Veasna Relays in the signed relay list (§10) keep the ledger and sign each person's **score stamp**.
+Anyone can check a stamp with one signature check, without asking any server.
+
+#### 2.7.1 Score
+
+**Badge base** (from §2.6 badges): Verified / Official / Contributor / Supporter **1000**, Tester
+**500**, everyone else 0. In `veasna-honour-v1`, bit 3 is the Verified check and bit 4 the Official
+check.
+
+**Endorsement weight** comes from the endorser's highest badge:
+
+| Endorser | Weight |
+|---|---|
+| Verified / Official | 100 |
+| Contributor / Supporter | 50 |
+| Tester | 25 |
+| Trusted issuer key (§2.7.4) | 100 |
+| Normal user | 10, and only with a score of at least 100 |
+
+There is one endorsement per (endorser, subject). If there are several, the highest weight counts.
+Endorsements are permanent and never taken from the endorser.
+
+With **B** = points from badge holders and issuer keys, and **N** = points from normal endorsers:
+
+```
+low    = B + min(N, 80)
+earned = low < 100 ? low : max(B, min(B + N, 300))
+earned = 0 while an owner flag is in force (§2.7.4)
+score  = base + min(500, earned) + sum of owner bonus grants
+```
+
+So normal endorsements alone stop at 80. Passing 100 needs B ≥ 20, which means at least one
+Tester. Past 100, normal endorsements count again up to 300. Above that, only badge holders add,
+capped at 500. Beyond 500, only owner grants add. The result doesn't depend on order.
+
+**Levels:**
+
+| level | name | score | open intros | request inbox / day | relay file | endorsements given / 30 days | `@@username` | directory |
+|---|---|---|---|---|---|---|---|---|
+| 0 | New | 0–99 | 3 | 20 | 256 KiB | can't endorse | automatic name with the first endorsement | exact lookup only |
+| 1 | Trusted | 100–299 | 10 | 50 | 2 MiB | 5 | own pick (free): ≥ 5 characters including a digit | listed |
+| 2 | Established | 300–499 | 20 | 100 | 8 MiB | 5 | one change on reaching it: ≥ 4 characters | listed |
+| 3 | Respected | 500–999 | 30 | 150 | 16 MiB | 5 (Tester 10) | one more change | listed |
+| 4 | Honoured | 1000+ | 50 | 200 | 32 MiB | Contributor / Supporter 20, Verified / Official 30, issuer keys no limit | one more change | listed |
+
+Rules:
+- A level's name change doesn't carry over. If someone skips a level, they get only that level's
+  change, and their first own pick is free.
+- Apps offer **Endorse** only for an approved contact of at least 3 days.
+- Relays accept an endorsement only once the subject is 7 days old on the relay.
+- The holder sees their exact score and who endorsed them. Others see the level, the `@@name` and
+  the name certificate with its witnesses.
+
+#### 2.7.2 Records
+
+Every record follows these conventions:
+- It starts with its ASCII magic.
+- Integers are big-endian.
+- Keys are 32-byte Ed25519 public keys.
+- `text` is `len (1) ‖ UTF-8 bytes`.
+- It ends with a strict Ed25519 signature (as in §2.6) over every byte before it.
+- A receiver MUST refuse a wrong magic, a wrong length (no trailing bytes) and a bad signature.
+
+| Record | Layout | Signed by |
+|---|---|---|
+| endorsement | `veasna-endorse-v1` ‖ endorser ‖ subject ‖ issued_at_ms u64 ‖ reason text (≤ 80 characters, ≤ 240 bytes, no control characters) ‖ sig | endorser (≠ subject) |
+| points grant | `veasna-points-v1` ‖ subject ‖ points u32 (> 0) ‖ serial u64 ‖ issued_at_ms u64 ‖ issuer ‖ sig — 164 bytes | issuer key |
+| flag | `veasna-flag-v1` ‖ subject ‖ action u8 (1 flag, 0 clear) ‖ serial u64 ‖ issued_at_ms u64 ‖ issuer ‖ sig — 159 bytes | issuer key |
+| name request | `veasna-name-req-v1` ‖ holder ‖ name text ‖ seq u16 ‖ kind u8. Only its 64-byte signature travels, inside the name cert | holder |
+| name cert | `veasna-name-v1` ‖ holder ‖ name text ‖ seq u16 ‖ kind u8 (0 auto, 1 chosen, 2 owner, 3 re-pick) ‖ level u8 ‖ issued_at_ms u64 ‖ request sig (64; all zero for auto and owner) ‖ registrar ‖ sig | registrar relay; for kind 2, an issuer key |
+| name witness | `veasna-name-witness-v1` ‖ SHA-256(whole name cert) ‖ witness key ‖ witnessed_at_ms u64 ‖ sig — 158 bytes | a relay, an issuer key or a Verified root |
+| name revoke | `veasna-name-revoke-v1` ‖ holder ‖ name text ‖ issued_at_ms u64 ‖ issuer ‖ sig | issuer key |
+| identity move | `veasna-identity-move-v1` ‖ old root ‖ new root ‖ issued_at_ms u64 ‖ issuer ‖ sig — 191 bytes | issuer key |
+| score stamp | `veasna-score-v1` ‖ subject ‖ score u32 ‖ level u8 (MUST equal the level of the score) ‖ badges u32 ‖ witnesses u32 ‖ name text (may be empty) ‖ issued_at_ms u64 ‖ expires_at_ms u64 ‖ relay ‖ sig | a listed relay |
+| directory profile | `veasna-dirprofile-v1` ‖ holder ‖ flags u8 (bit 0: find me by display name) ‖ display name text (≤ 64 bytes) ‖ thumbnail SHA-256 (32; all zero = no public photo) ‖ issued_at_ms u64 ‖ sig | holder |
+
+For kinds 1 and 3, the name cert MUST carry the holder's valid request signature. That way no
+registrar can give a name to someone who didn't ask for it.
+
+#### 2.7.3 `@@usernames`
+
+**Syntax:**
+- a–z, 0–9 and `_`, stored in lower case
+- starts with a letter, doesn't end with `_`, no `__`
+- 1–32 characters, never ending in `bot`
+- names under 4 characters are owner-given only (kind 2)
+- for kinds 1 and 3: at Trusted, at least 5 characters including a digit; from Established, at
+  least 4 characters
+
+**Look-alikes** share a folded key, and only one holder per key is allowed. To fold a name:
+lowercase it, drop `_`, replace `rn` with `m`, then map `0`→`o`, `1`→`l`, `i`→`l`, `5`→`s`.
+
+**Automatic names** are 10 characters from 10 random bytes `r`:
+- position 0: `abcdefghjkmnpqrstuvwxyz[r0 mod 23]`
+- position `1 + r0 mod 9`: `23456789[r mod 8]`
+- every other position: `abcdefghjkmnpqrstuvwxyz23456789[r mod 31]`
+- if the result ends in `bot`, its last character becomes `2`
+
+**Registrar:** relays with the registrar role, in the signed list's order. The primary issues
+names; the next relay takes over after 60 s without the primary. If two certs ever exist for one
+folded key, the earlier `issued_at_ms` wins, and the other holder gets a free re-pick (kind 3).
+
+**Witnesses:** apps collect a witness from every listed relay that hasn't signed yet. The owner's
+keys and Verified members confirm names **peer-to-peer, not through a relay**:
+- the first time they and a contact have both written in their direct chat, their app (holding the
+  root seed) signs a witness for the contact's current name cert (from the contact's `rep` record)
+- it goes to the contact as `rep.confirm`; the contact's app checks it is the sender's and for its
+  own cert, and hands it to a relay with `rep_submit`
+- once per contact and cert; a relay takes a member's witness only when the cert already carries
+  the registrar plus one more relay
+
+There is no cap on witnesses. Apps show a name only with at least one witness besides the
+registrar. A *certificate* view lists every witness and can be exported as a `.veasna-cert` file:
+the name cert and its witnesses, each block armored like §2.6 with
+`-----BEGIN VEASNA NAME CERTIFICATE-----` / `-----BEGIN VEASNA NAME WITNESS-----`.
+
+**Freeing names:**
+- a name given up is locked for 90 days
+- a name is freed after 12 months without a stamp refresh (then locked 90 days), unless the holder
+  has a badge
+- only an issuer key can revoke a name, and the holder then gets a free re-pick
+- names can't be transferred
+
+**Links:** `veasna://@@name` and `imcloud://@@name` open the profile card. An old name never
+points to the new one.
+
+#### 2.7.4 Owner records
+
+**Trusted issuer keys** (the same as for §2.6):
+- `1b78e5450cc1297f6e4b9f9b0d1b04019755f316bb85e68734afac011ae2bdcf` (`732F-F2E7-A306-A894-62E6-5916`)
+- the offline backup `e8f1c73da90a18468e304460297046eb258e789ea2b712ed7df84564e5adb9d1`
+  (`7664-AF40-917B-55F8-3212-CC7B`)
+
+They are the only signers of points grants, flags, name revokes, owner names and identity moves.
+
+**Flag:** the newest record for a subject decides (by `issued_at_ms`, then serial). While a flag is
+in force:
+- the subject's earned points are 0
+- their endorsements don't count
+- those who endorsed them can't endorse for 30 days
+- they leave the directory, and their name is freed after a 90-day lock
+- badges are untouched
+
+**Identity move:** moves badges, endorsements received, grants, score and name (with its witnesses)
+to the new root. The old root shows as moved.
+
+**Reports** go to an owner review queue on the relays. They never change a score by themselves.
+
+#### 2.7.5 Evidence, stamps and transport
+
+**Normal endorsements prove themselves:** the endorser attaches their own score stamp. The stamp
+must:
+- be from a listed relay
+- show a score ≥ 100
+- be issued at most 30 days before the endorsement
+
+Badge holders attach their §2.6 certificates.
+
+**Body fields** (each alone in a note, §4.5):
+- `endorsement`: `{"e": hex, "stamp": hex?, "badges": [hex]?}`. Sent to the subject and to the
+  endorser's own devices. The subject keeps it as evidence.
+- `rep`: `{"stamp": hex, "name": hex?, "witnesses": [hex]?, "confirm": hex?}`. Sent to own devices
+  and approved contacts when it changes and once a month. `confirm` is a witness of the
+  recipient's name cert by the sender (see *Witnesses*), sent once on its own.
+- a contact request or intro MAY carry `rep_stamp: hex` (an optional field, ignored by older apps).
+
+**Score stamps:**
+- valid 30 days, refreshed every 7
+- they count only from relays in the **current** signed list
+- a relay removed from the list cancels its stamps
+- names that relay issued stay valid when other witnesses have signed them
+
+**Recalculate:** a member can send all their evidence (endorsements, badges, grants, name cert and
+witnesses, identity moves) to a relay again, about once a day. Flags, quotas, ages and the clock
+come from the relays' own records.
+
+**One device per identity** runs these tasks:
+- devices rank themselves, best first: always-on agent or desktop, then desktop, then a phone on
+  Wi-Fi and charging, then any phone
+- ties go to the lowest device key
+- the ranking travels in own-device sync, and the winner holds a 1-hour relay task lease
+
+**Member directory:**
+- Every listed relay rebuilds it from the synced ledger. It lists people at Trusted or higher with
+  their `@@name`, level, root key, display name and, only if they opted in, a 128×128 WebP
+  thumbnail (≤ 16 KiB, EXIF removed, its SHA-256 in their directory profile).
+- Search by `@@name` (exact or prefix, ≥ 3 characters) or by display name (contains, ≥ 3
+  characters, unless switched off).
+- At most 20 results, sorted by level then match, and about 30 searches a minute per caller.
+
+The relay endpoints (ledger, stamps, registrar, badge certificates, leases, directory, reports) are
+specified in veasna-relay's PROTOCOL.md.
+
+Vectors: `reputation` (test owner seed `0x55`×32, so tests trust that key instead of the real one).
 
 ## 3. Contacts
 
@@ -715,6 +929,10 @@ stays.
 | Display name | 64 bytes |
 | Relay mailboxes per account | 2 |
 | Envelopes per mailbox `put` | 16, each ≤ 256 KiB |
+| Endorsement reason | 80 characters, 240 bytes |
+| `@@username` | 32 characters |
+| Directory thumbnail | 128×128 WebP, 16 KiB |
+| Relay file, open intros, request inbox | by level (§2.7.1) |
 
 ## 12. Time
 
@@ -738,6 +956,7 @@ HLC (§4.1) keeps a device's own envelopes in order even when its clock steps ba
 |---|---|
 | 2026-12-10 | §7.3 same-LAN direct path between own devices (`net_hint`), and the privacy rule for private addresses in cards and hints. |
 | 2026-12-10 | §4.6 profile: name, picture (≤ 512 KB, metadata stripped), reserved `username`; `parts` noted in §5. |
+| 2026-12-10 | §2.7 reputation, `@@usernames` and member directory (locked; ImCloud Issue #444) with vectors; §2.6 also trusts the owner's backup issuer key. |
 | 2026-12-10 | §9.5 how long relay mail waits: 30 days unfetched; late copies of collected mail answered `duplicate` for 7 days. |
 | 2026-12-10 | §2.6 badge bits 3–4 (Verified and Official checks), display order, monthly re-announce, second vector. |
 | 2026-12-10 | §2.6 honour badges (`veasna-honour-v1`) with a test vector. |

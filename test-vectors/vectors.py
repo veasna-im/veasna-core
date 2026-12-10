@@ -109,6 +109,50 @@ def blob(plain, key):
     return out
 
 
+def reputation():
+    """§2.7: every reputation record, built from the layouts alone."""
+    owner, alice_s, relay, bob_s = b"\x55" * 32, b"\x22" * 32, b"\x33" * 32, b"\x44" * 32
+    alice, bob = ed_pub(alice_s), ed_pub(bob_s)
+    t, ttl = 1765000000000, 30 * 86400000
+    text = lambda s: bytes([len(s.encode())]) + s.encode()
+    signed = lambda seed, body: body + ed_sign(seed, body)
+    u16, u32 = (lambda v: struct.pack(">H", v)), (lambda v: struct.pack(">I", v))
+    req = ed_sign(alice_s, b"veasna-name-req-v1" + alice + text("sok77") + u16(1) + b"\x01")
+    nc = signed(relay, b"veasna-name-v1" + alice + text("sok77") + u16(1) + b"\x01" + b"\x01" + ube8(t) + req + ed_pub(relay))
+    letters, digits = b"abcdefghjkmnpqrstuvwxyz", b"23456789"
+    rnd = [7, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    at = 1 + rnd[0] % 9
+    auto = bytes(letters[r % 23] if i == 0 else digits[r % 8] if i == at else (letters + digits)[r % 31]
+                 for i, r in enumerate(rnd)).decode()
+    fold = lambda n: "".join({"0": "o", "1": "l", "i": "l", "5": "s"}.get(c, c)
+                             for c in n.lower().replace("_", "").replace("rn", "m"))
+    return {
+        "input": "seeds: owner 55 x 32, alice 22 x 32, relay 33 x 32, bob 44 x 32; t = 1765000000000",
+        "owner_pub": ed_pub(owner).hex(), "alice_pub": alice.hex(), "relay_pub": ed_pub(relay).hex(), "bob_pub": bob.hex(),
+        "endorsement_bob_to_alice": signed(bob_s, b"veasna-endorse-v1" + bob + alice + ube8(t) + text("met in person")).hex(),
+        "points_250": signed(owner, b"veasna-points-v1" + alice + u32(250) + ube8(7) + ube8(t) + ed_pub(owner)).hex(),
+        "flag_set": signed(owner, b"veasna-flag-v1" + alice + b"\x01" + ube8(8) + ube8(t) + ed_pub(owner)).hex(),
+        "name_request_sig": req.hex(),
+        "name_cert_sok77": nc.hex(),
+        "name_cert_sha256": H(nc).hex(),
+        "auto_name_from_bytes_07_01_to_09": auto,
+        "name_cert_auto": signed(relay, b"veasna-name-v1" + alice + text(auto) + u16(0) + b"\x00\x00" + ube8(t) + bytes(64) + ed_pub(relay)).hex(),
+        "witness_bob": signed(bob_s, b"veasna-name-witness-v1" + H(nc) + bob + ube8(t)).hex(),
+        "name_revoke": signed(owner, b"veasna-name-revoke-v1" + alice + text("sok77") + ube8(t) + ed_pub(owner)).hex(),
+        "identity_move": signed(owner, b"veasna-identity-move-v1" + alice + bob + ube8(t) + ed_pub(owner)).hex(),
+        "score_stamp": signed(relay, b"veasna-score-v1" + alice + u32(105) + b"\x01" + u32(0) + u32(3) + text("sok77") + ube8(t) + ube8(t + ttl) + ed_pub(relay)).hex(),
+        "dir_profile": signed(alice_s, b"veasna-dirprofile-v1" + alice + b"\x01" + text("Sokha") + b"\x09" * 32 + ube8(t)).hex(),
+        "fold_s0k_77": fold("s0k_77"),
+        "scores": {f"B={b},N={n}": score(0, b, n) for b, n in [(0, 80), (0, 500), (25, 80), (25, 200), (25, 1000), (10, 1000), (400, 1000), (900, 0)]},
+    }
+
+
+def score(base, b, n, grants=0, flagged=False):
+    """§2.7.1 score formula."""
+    earned = 0 if flagged else (b + min(n, 80) if b + min(n, 80) < 100 else max(b, min(b + n, 300)))
+    return base + min(500, earned) + grants
+
+
 def main():
     T0 = 1767225600000  # 2026-01-01T00:00:00Z
     DAY = 86_400_000
@@ -174,6 +218,7 @@ def main():
         "honour_badge": {"input": "test issuer seed 11 x 32, subject key 22 x 32, badges 5 (Tester + Contributor), serial 0x0102030405060708, issued_at_ms 1765000000000",
                          "issuer_pub": ed_pub(hb_issuer).hex(), "hex": honour.hex()},
         "honour_badge_official": {"input": "as honour_badge, but badges 16 (Official check)", "hex": honour16.hex()},
+        "reputation": reputation(),
     }
     print(json.dumps(out, indent=2))
 
