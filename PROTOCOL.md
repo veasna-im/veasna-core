@@ -126,7 +126,7 @@ P2P can't be taken back.
 offset  size  field
      0    16  "veasna-honour-v1"
     16    32  subject root pub        the person who holds the badge
-    48     4  badges        u32       bit 0 Tester, bit 1 Supporter, bit 2 Contributor; others reserved
+    48     4  badges        u32       see the table below; other bits reserved
     52     8  serial        u64       random
     60     8  issued_at_ms  u64       ≤ i64::MAX
     68    32  issuer root pub
@@ -140,8 +140,32 @@ A receiver MUST check all of the following:
 - the strict signature verifies
 - at least one known badge bit is set
 
-Reserved bits are covered by the signature but not shown. A person's badges are the OR of the
-known bits of every valid certificate for their root. Show one icon for each badge.
+| Bit | Badge | Kind |
+|---|---|---|
+| 0 | Tester | badge |
+| 1 | Supporter | badge |
+| 2 | Contributor | badge |
+| 3 | Verified (blue check) | check |
+| 4 | Official (gold check) | check |
+
+Bits 3 and 4 set together mean Official. Reserved bits are covered by the signature but not
+shown. A person's badges are the OR of the known bits of every valid certificate for their root.
+
+**Showing them.** After the person's name, show the check first, then Tester, Supporter and
+Contributor:
+- **One check only:** show the highest one the person has, Verified below Official. Apps that
+  know other sources of checks (such as a "Notable" check) rank them Verified < Notable <
+  Official. Lite has no other sources.
+- **Badges:** one icon for each badge. Contributor is a green (`#1f7a4d`) disc with a white
+  `</>` and a thin white ring, the same size and outline as the Tester disc.
+- **No rights:** a check from a certificate is for display only. It gives no naming or other
+  rights.
+
+**Giving them.** The owner's action is *P2P Give Badges*, with switches for Verified, Official,
+Tester, Supporter and Contributor. Verified and Official exclude each other.
+
+**Keeping them visible.** A holder sends its whole certificate set again to its own devices and
+its contacts whenever the set changes, and once a month.
 
 **Trusted issuer.** Only the project owner's root key:
 `1b78e5450cc1297f6e4b9f9b0d1b04019755f316bb85e68734afac011ae2bdcf`
@@ -159,7 +183,7 @@ badge by sending its certificate to the subject.
   (64 characters per line), then `-----END VEASNA BADGE CERTIFICATE-----`.
 - A bare 328-character hex string is also accepted.
 
-Vector: `honour_badge`. The vector uses a test issuer (seed `0x11`×32), so its verification test
+Vectors: `honour_badge` (Tester + Contributor) and `honour_badge_official` (bit 4). The vector uses a test issuer (seed `0x11`×32), so its verification test
 trusts that test key instead of the owner's.
 
 ## 3. Contacts
@@ -715,6 +739,7 @@ HLC (§4.1) keeps a device's own envelopes in order even when its clock steps ba
 | 2026-12-10 | §7.3 same-LAN direct path between own devices (`net_hint`), and the privacy rule for private addresses in cards and hints. |
 | 2026-12-10 | §4.6 profile: name, picture (≤ 512 KB, metadata stripped), reserved `username`; `parts` noted in §5. |
 | 2026-12-10 | §9.5 how long relay mail waits: 30 days unfetched; late copies of collected mail answered `duplicate` for 7 days. |
+| 2026-12-10 | §2.6 badge bits 3–4 (Verified and Official checks), display order, monthly re-announce, second vector. |
 | 2026-12-10 | §2.6 honour badges (`veasna-honour-v1`) with a test vector. |
 | 2026-12-10 | Draft 0.2: full card layouts, pairing, vectors, link proposal (§8), PQ deferred (§2.4). |
 | 2026-12-10 | Draft 0.1: first outline. |
