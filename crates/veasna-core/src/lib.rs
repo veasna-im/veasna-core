@@ -7,6 +7,7 @@
 //!
 //! Time is always passed in (`now_ms`), so the engine is deterministic under test.
 
+mod endorse;
 mod error;
 mod history;
 pub mod loopback;
@@ -16,6 +17,7 @@ mod people;
 pub mod relays;
 mod store;
 
+pub use endorse::{EndorseState, Received};
 pub use error::{Error, Result};
 pub use own::OwnDevice;
 pub use people::{AvatarChange, Person, Reputation};
@@ -427,9 +429,11 @@ impl Core {
     ) -> Result<()> {
         let conv = dm_conv_uid(&self.root(), root);
         self.store.db.execute(
-            "INSERT INTO contacts (root, conv, name, state, note, updated_ms, sync_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+            "INSERT INTO contacts (root, conv, name, state, note, updated_ms, sync_ms, approved_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, CASE WHEN ?4 = 'approved' THEN ?6 ELSE 0 END)
              ON CONFLICT(root) DO UPDATE SET name = CASE WHEN ?3 = '' THEN name ELSE ?3 END,
-                 state = ?4, note = ?5, updated_ms = ?6, sync_ms = ?6",
+                 state = ?4, note = ?5, updated_ms = ?6, sync_ms = ?6,
+                 approved_ms = CASE WHEN ?4 != 'approved' THEN 0 WHEN approved_ms = 0 THEN ?6 ELSE approved_ms END",
             params![&root[..], &conv[..], name.unwrap_or(""), state.as_str(), note, now_ms],
         )?;
         Ok(())
@@ -837,6 +841,9 @@ impl Core {
                     .first()
                     .map(|r| Event::BadgesChanged { root_hex: hex::encode(r) })
                     .unwrap_or(Event::Ignored));
+            }
+            if let Some(n) = &body.endorsement {
+                return self.take_endorsement(&sender, n, now_ms);
             }
             if let Some(r) = &body.rep {
                 // A stamp about the sender only, from a relay in our current list.

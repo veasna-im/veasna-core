@@ -369,6 +369,20 @@ impl Core {
     }
 
     /// Sends our whole certificate set to a contact (§2.6 *Keeping them visible*).
+    /// Our own badge certificates, hex (evidence for endorsements, §2.7.5).
+    pub(crate) fn own_honour_hex(&self) -> Result<Vec<String>> {
+        Ok(self
+            .honour_certs(&self.root(), &honour::TRUSTED_ISSUERS)?
+            .iter()
+            .map(|c| hex::encode(&c.raw))
+            .collect())
+    }
+
+    /// Our own valid score stamp, hex.
+    pub(crate) fn own_stamp_hex(&self, now_ms: i64) -> Result<Option<String>> {
+        Ok(self.stamp_of(&self.root(), now_ms)?.map(|s| hex::encode(&s.raw)))
+    }
+
     fn send_honour(&mut self, to: &PublicKey, now_ms: i64) -> Result<()> {
         let mine: Vec<String> = self
             .honour_certs(&self.root(), &honour::TRUSTED_ISSUERS)?
@@ -466,7 +480,7 @@ impl Core {
         }))
     }
 
-    fn send_rep(&mut self, to: &PublicKey, now_ms: i64) -> Result<()> {
+    pub(crate) fn send_rep(&mut self, to: &PublicKey, now_ms: i64) -> Result<()> {
         if let Some(s) = self.stamp_of(&self.root(), now_ms)? {
             let note = RepNote { stamp: hex::encode(&s.raw), ..RepNote::default() };
             self.send(to, Kind::Edit, &Body::note(|b| b.rep = Some(note)), false, now_ms)?;

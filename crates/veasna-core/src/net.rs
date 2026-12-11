@@ -1945,3 +1945,208 @@ impl Node {
         session.close();
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Reputation actions (PROTOCOL §2.7, veasna-relay `reputation`): standing, endorse, `@@name`
+
+/// Plain words for a relay's refusal of a reputation write.
+fn rep_words(code: &str) -> String {
+    match code {
+        "new" | "duplicate" => "Done.".into(),
+        "endorser_score" => "Your endorsement doesn't count yet: reach Trusted or get a badge first.".into(),
+        "quota" | "limit" => "You've used your endorsements for these 30 days.".into(),
+        "paused" => "Endorsing is paused on your account for now.".into(),
+        "too_new" => "They joined too recently. Try again in a few days.".into(),
+        "clock" => "Your computer's clock looks wrong. Set the right time and try again.".into(),
+        "name_taken" => "That @@name is taken, or looks too much like one that is.".into(),
+        "name_rules" => "That @@name doesn't follow the rules.".into(),
+        "no_change" => "You can't change your @@name now.".into(),
+        "not_registrar" => "The relay that gives out names isn't reachable. Try again later.".into(),
+        "not_allowed" => "That isn't allowed.".into(),
+        other => format!("The relay said no ({other})."),
+    }
+}
+
+impl Node {
+    /// A session with a relay that keeps reputation, with our mailbox registered in it (so the
+    /// relay knows who we are), preferring one of our own mailbox relays.
+    async fn rep_session_mine(&self) -> NetResult<RelaySessionV2> {
+        let (list, own) = {
+            let c = self.core();
+            (c.relay_list(now_ms()).ok().flatten(), c.own_mailboxes().unwrap_or_default())
+        };
+        let list = list.ok_or_else(|| NetError::Refused("no relay list yet".into()))?;
+        let mut relays: Vec<_> =
+            list.relays.iter().filter(|r| r.has("reputation") && r.has("mailbox")).collect();
+        relays
+            .sort_by_key(|r| !own.iter().any(|m| Some(m.endpoint_id_hex.as_str()) == r.endpoint.as_deref()));
+        let mut last = NetError::Refused("no relay in the list keeps reputation".into());
+        for r in relays {
+            let Ok((url, id)) = relay_target(r) else { continue };
+            let mut s = match self.relay_session_for(&url, &id, mailbox::MAILBOX_VERSION, "reputation").await
+            {
+                Ok(s) => s,
+                Err(e) => {
+                    last = e;
+                    continue;
+                }
+            };
+            let (cert, sig, passes) = {
+                let c = self.core();
+                (
+                    hex::encode(c.cert().to_bytes()),
+                    hex::encode(c.register_sig(&id, &s.challenge)),
+                    c.own_passes().unwrap_or_default(),
+                )
+            };
+            s.write(&mailbox::Frame::Register { cert, sig, passes }).await?;
+            match s.read().await? {
+                mailbox::Frame::Registered { .. } => return Ok(s),
+                mailbox::Frame::Error { code, message } => {
+                    last = NetError::Refused(format!("{code}: {message}"))
+                }
+                _ => last = NetError::Protocol("expected registered".into()),
+            }
+        }
+        Err(last)
+    }
+
+    /// Sends a reputation write; does the proof of work first if the relay asks for it.
+    async fn rep_write(&self, s: &mut RelaySessionV2, f: &mailbox::Frame) -> NetResult<mailbox::Frame> {
+        s.write(f).await?;
+        match s.read().await? {
+            mailbox::Frame::Error { code, message } if code == "pow_required" => {
+                let bits = message
+                    .split(|c: char| !c.is_ascii_digit())
+                    .find_map(|d| d.parse::<u32>().ok())
+                    .filter(|b| *b <= 24)
+                    .unwrap_or(16);
+                let ch = s.challenge;
+                let nonce = tokio::task::spawn_blocking(move || veasna_proto::rep::pow_nonce(&ch, bits))
+                    .await
+                    .map_err(|e| NetError::Protocol(e.to_string()))?;
+                s.write(&mailbox::Frame::RepPow { nonce: hex::encode(nonce) }).await?;
+                match s.read().await? {
+                    mailbox::Frame::RepOk {} => {}
+                    mailbox::Frame::Error { code, message } => {
+                        return Err(NetError::Refused(format!("{code}: {message}")));
+                    }
+                    other => return Err(NetError::Protocol(format!("expected rep_ok, got {other:?}"))),
+                }
+                s.write(f).await?;
+                s.read().await
+            }
+            other => Ok(other),
+        }
+    }
+
+    /// What the relays know about us: score, endorsements left, whether we may pick a name.
+    pub async fn rep_standing(&self) -> NetResult<mailbox::RepStanding> {
+        let mut s = self.rep_session_mine().await?;
+        s.write(&mailbox::Frame::RepStanding { root: String::new() }).await?;
+        let r = match s.read().await? {
+            mailbox::Frame::RepStandingOk { standing } => Ok(standing),
+            mailbox::Frame::Error { code, message } => Err(NetError::Refused(format!("{code}: {message}"))),
+            other => Err(NetError::Protocol(format!("expected rep_standing_ok, got {other:?}"))),
+        };
+        s.close();
+        r
+    }
+
+    /// Endorses an approved contact (§2.7): a relay takes it first, then the contact and our
+    /// other devices get it. `Err(Pairing(words))` says why not, in plain words.
+    pub async fn endorse(&self, subject: &PublicKey, reason: &str) -> NetResult<()> {
+        let note = self.core().prepare_endorsement(subject, reason, now_ms()).map_err(|e| {
+            NetError::Pairing(match e {
+                crate::Error::NotAContact => "You can endorse only an approved contact.".into(),
+                crate::Error::Invalid(w) if w.contains("3 days") => {
+                    "You can endorse a contact after 3 days of being contacts.".into()
+                }
+                crate::Error::Invalid(w) if w.contains("already") => "You already endorsed them.".into(),
+                crate::Error::Invalid(w) if w.contains("Trusted") => {
+                    "Your endorsement counts once you reach Trusted or have a badge.".into()
+                }
+                crate::Error::Protocol(_) => "Keep the reason under 80 characters, on one line.".into(),
+                e => e.to_string(),
+            })
+        })?;
+        let mut s = self.rep_session_mine().await?;
+        let frame = mailbox::Frame::RepEndorse {
+            e: note.e.clone(),
+            stamp: note.stamp.clone().unwrap_or_default(),
+            badges: note.badges.clone().unwrap_or_default(),
+        };
+        let r = self.rep_write(&mut s, &frame).await;
+        s.close();
+        let code = match r? {
+            mailbox::Frame::RepResults { results } => results.into_iter().next().unwrap_or_default(),
+            mailbox::Frame::Error { code, .. } => code,
+            other => return Err(NetError::Protocol(format!("expected rep_results, got {other:?}"))),
+        };
+        if code != "new" && code != "duplicate" {
+            return Err(NetError::Pairing(rep_words(&code)));
+        }
+        self.core().endorsement_taken(&note, now_ms()).map_err(|e| NetError::Protocol(e.to_string()))?;
+        self.kick();
+        let _ = self.events.send(Event::BadgesChanged { root_hex: hex::encode(subject) });
+        Ok(())
+    }
+
+    /// Asks the registrar for our own `@@name` (§2.7.3). Returns the name.
+    pub async fn pick_name(&self, name: &str) -> NetResult<String> {
+        let name = name.trim().trim_start_matches("@@").to_ascii_lowercase();
+        let mut s = self.rep_session_mine().await?;
+        s.write(&mailbox::Frame::RepStanding { root: String::new() }).await?;
+        let standing = match s.read().await? {
+            mailbox::Frame::RepStandingOk { standing } => standing,
+            mailbox::Frame::Error { code, message } => {
+                return Err(NetError::Refused(format!("{code}: {message}")));
+            }
+            other => return Err(NetError::Protocol(format!("expected rep_standing_ok, got {other:?}"))),
+        };
+        let kind = match standing.may_pick.as_str() {
+            "first" | "change" => 1,
+            "repick" => 3,
+            _ => {
+                return Err(NetError::Pairing(if standing.level == 0 {
+                    "You can pick your own @@name once you reach Trusted.".into()
+                } else {
+                    "You can't change your @@name now. You get one change at each new level.".into()
+                }));
+            }
+        };
+        let level = if kind == 3 { standing.level.max(2) } else { standing.level };
+        if let Some(why) = veasna_proto::rep::name_problem(&name, level) {
+            return Err(NetError::Pairing(why.into()));
+        }
+        let seq = standing.next_name_seq.max(1);
+        let sig =
+            self.core().name_request_sig(&name, seq, kind).map_err(|e| NetError::Protocol(e.to_string()))?;
+        let frame = mailbox::Frame::RepName {
+            name: name.clone(),
+            seq,
+            kind,
+            sig: hex::encode(sig),
+            root: String::new(),
+        };
+        let r = self.rep_write(&mut s, &frame).await;
+        s.close();
+        let cert = match r? {
+            mailbox::Frame::RepNameOk { cert } => cert,
+            mailbox::Frame::Error { code, .. } => return Err(NetError::Pairing(rep_words(&code))),
+            other => return Err(NetError::Protocol(format!("expected rep_name_ok, got {other:?}"))),
+        };
+        let raw = hex::decode(&cert).map_err(|_| NetError::Protocol("name cert hex".into()))?;
+        let nc = veasna_proto::rep::NameCert::verify(&raw).map_err(|e| NetError::Protocol(e.to_string()))?;
+        let me = self.core().root();
+        if nc.holder != me || nc.name != name {
+            return Err(NetError::Protocol("the relay sent a name certificate for someone else".into()));
+        }
+        // The new stamp carries the name: fetch it and pass it on.
+        if self.refresh_reputation(&me).await.is_ok() {
+            let _ = self.core().rep_changed(now_ms());
+            self.kick();
+        }
+        Ok(name)
+    }
+}

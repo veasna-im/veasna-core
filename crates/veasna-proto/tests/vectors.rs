@@ -483,3 +483,26 @@ fn link_vectors() {
         assert_eq!(row[1].as_str(), Some(EMOJI[i].1));
     }
 }
+
+#[test]
+fn endorsement_and_name_records() {
+    use veasna_proto::rep::{Endorsement, NameCert, fold, name_request_sig};
+    let v = v();
+    let r = &v["reputation"];
+    let t = 1_765_000_000_000u64;
+    let alice = RootKey::from_seed(&[0x22; 32]);
+    let bob = RootKey::from_seed(&[0x44; 32]);
+    let e = Endorsement::sign(&bob, &alice.public(), t, "met in person").expect("sign");
+    assert_eq!(e.raw, bytes(&r["endorsement_bob_to_alice"]));
+    let req = name_request_sig(&alice, "sok77", 1, 1).expect("req");
+    assert_eq!(hex::encode(req), r["name_request_sig"].as_str().expect("sig"));
+    let nc = NameCert::verify(&bytes(&r["name_cert_sok77"])).expect("cert");
+    assert_eq!((nc.holder, nc.name.as_str(), nc.seq, nc.kind), (alice.public(), "sok77", 1, 1));
+    assert_eq!(nc.registrar, h32(&r["relay_pub"]));
+    let auto = NameCert::verify(&bytes(&r["name_cert_auto"])).expect("auto");
+    assert_eq!(auto.name, r["auto_name_from_bytes_07_01_to_09"].as_str().expect("auto name"));
+    assert_eq!(fold("s0k_77"), r["fold_s0k_77"].as_str().expect("fold"));
+    let mut bad = bytes(&r["name_cert_sok77"]);
+    bad[16] ^= 1;
+    assert!(NameCert::verify(&bad).is_err());
+}
