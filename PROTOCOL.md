@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Version | draft 0.2 (2026-12-10) |
+| Version | draft 0.3 (2026-12-11) |
 | Status | Draft. Sections 2–7, 9 and 10 describe the protocol that interoperable apps already speak, and are checked by the test vectors. Section 8 is a proposal that nobody has implemented yet. |
 | Wire versions | ALPN `imcloud/p2p/1`, envelope `v: 1`, `hello.v: 1`, relay protocol `imcloud/relay/1` v2–v3 |
 | Test vectors | [`test-vectors/vectors.json`](test-vectors/vectors.json), made by [`test-vectors/vectors.py`](test-vectors/vectors.py) |
@@ -148,8 +148,8 @@ A receiver MUST check all of the following:
 | 3 | Verified (blue check) | check |
 | 4 | Official (gold check) | check |
 
-Bits 3 and 4 set together mean Official. Reserved bits are covered by the signature but not
-shown. A person's badges are the OR of the known bits of every valid certificate for their root.
+Bits 3 and 4 set together mean Official. Which certificate decides is under *Keeping them
+visible* below.
 
 **Showing them.** After the person's name, show the check first, then Tester, Supporter and
 Contributor:
@@ -660,27 +660,57 @@ Each exchange uses one bidirectional stream, opened by the dialer.
 
 ```
 frame = type(1) ‖ len(u32) ‖ payload
-type 1  JSON, ≤ 16 MiB, tagged by "t" (snake_case)
-type 2  blob: sha256(32) ‖ bytes, ≤ 100 MiB + 64
+type 1  JSON object, ≤ 16 MiB, tagged by "t" (snake_case)
+type 2  blob: sha256 as 64 lowercase hex ASCII characters ‖ bytes, ≤ 100 MiB + 64
 ```
+
+A reader refuses a frame whose `len` is over the limit for its type **before** reading the
+payload. The hash in a blob frame is the **hex text**, not 32 raw bytes; a reader lowercases it,
+and keeps the blob only when it asked for that hash and `H(bytes)` matches.
 
 **Delivering envelopes:**
 
 ```
 dialer                                   receiver
 hello {v:1, cert_hex, relay_list?, app?, hint?}  →
-                     ← hello_ok {cert_hex, relay_list?, app?, hint?}  |  refused {reason}
 push {envelopes: [≤500]}                 →
+(blobs_done, when the push carries no files)  →
+                     ← hello_ok {cert_hex, relay_list?, app?, hint?}  |  refused {reason}
                      ← need {blobs: [sha256 hex]}
-blob × n (≤ 64), blobs_done              →
+blob × n, blobs_done                     →     (only if the dialer did not send blobs_done above)
                      ← ack {accepted}
 ```
 
+- **Pipelining:** the dialer sends `hello`, `push` and, for a push without files, `blobs_done`
+  at once, without waiting for `hello_ok`. The QUIC handshake already proved the receiver's key,
+  and the envelopes are sealed to its account, so nothing leaks if it then refuses. This makes a
+  text message one round trip.
+- **Receiver:** reads `hello`, answers `hello_ok` or `refused`, reads `push`, always answers
+  `need` (possibly empty), reads blob frames until `blobs_done`, then answers `ack`.
+- **`need`:** a Lite receiver asks for at most 64 blobs. Other apps may ask for more (a large file
+  in several parts); a sender sends at most what was asked.
+
+**Fields.** Unknown fields MUST be ignored. Optional fields are left out when empty.
+
+| Frame (`t`) | Fields |
+|---|---|
+| `hello` | `v`: 1 · `cert_hex`: the sender's device certificate (§2.2) · `relay_list`?: the sender's signed relay list (§10) **as a JSON string** · `app`?: the app's version, a string · `hint`? |
+| `hello_ok` | as `hello`, without `v` |
+| `refused` | `reason`: a string for logs |
+| `push` | `envelopes`: [envelope (§4.1)] |
+| `need` | `blobs`: [sha256 hex] |
+| `blobs_done` | none: `{"t":"blobs_done"}` |
+| `ack` | `accepted`: u32, how many envelopes were new to the receiver |
+| `hint` (object) | `relay`?: home relay URL · `addrs`?: ["ip:port"], at most 6 |
+
+Other apps may also send `announcements` (a string) in `hello` and `hello_ok`; Lite ignores it.
+
 The receiver MUST check that the certificate's `device_sign_pub` equals the QUIC remote endpoint
-id. It MUST refuse blocked roots, and it asks no blobs from unapproved senders. `hint` is
-`{relay, addrs[≤6]}`: where to dial this device next time without a lookup. In a `hello` or
-`hello_ok` to a device of **another** account, `addrs` MUST hold only public addresses (§7.3). `relay_list` passes on
-the sender's newest signed relay list (§10).
+id, and the dialer checks the same for `hello_ok`. The receiver MUST refuse blocked roots, and it
+asks no blobs from unapproved senders. `hint` says where to dial this device next time without a
+lookup. In a `hello` or `hello_ok` to a device of **another** account, `addrs` MUST hold only
+public addresses (§7.3). `relay_list` passes on the sender's newest signed relay list (§10).
+Vector: `frames`.
 
 ### 6.3 LAN beacon
 
@@ -730,6 +760,12 @@ fetch_blobs {blobs: [{sha256_hex, file_key_hex, file_name}] ≤ 32}  →
            ← blob × n, blobs_done
 ```
 
+- **Fields:** `chat_id` is an i64 (§2.5). `hlcs` lists the `hlc_ms` of each id in the same order;
+  it may be absent (older apps), and then nothing is skipped. `since_ms` is left out when 0.
+  `ack.accepted` counts the new envelopes. `fetch_blobs` asks for at most 32 blobs, each
+  `{sha256_hex, file_key_hex, file_name}`; the answer is blob frames (§6.2), then `blobs_done`.
+  A device that does not support `fetch_blobs` answers nothing, which the dialer reads as "not
+  supported".
 - **`since_ms`:** the dialer's history window. 0 means everything, and a phone may keep less.
 - **Rewrap:** the answering device can open each envelope it sends, so it adds a wrap of the
   **same** CEK for the other device to `recipients`. The id, ciphertext and signature stay
@@ -954,6 +990,7 @@ HLC (§4.1) keeps a device's own envelopes in order even when its clock steps ba
 
 | Date | Change |
 |---|---|
+| 2026-12-11 | §6.2 / §7.2 frame fields written out exactly: the blob frame carries the hash as 64 hex characters (not 32 bytes), `relay_list` is a JSON string, `ack.accepted` is a count, the dialer pipelines `hello` + `push`; `frames` vector. §2.6: removed a leftover sentence (the newest certificate decides, not the OR of all). |
 | 2026-12-10 | §7.3 same-LAN direct path between own devices (`net_hint`), and the privacy rule for private addresses in cards and hints. |
 | 2026-12-10 | §4.6 profile: name, picture (≤ 512 KB, metadata stripped), reserved `username`; `parts` noted in §5. |
 | 2026-12-10 | §2.7 reputation, `@@usernames` and member directory (locked; ImCloud Issue #444) with vectors; §2.6 also trusts the owner's backup issuer key. |

@@ -96,6 +96,19 @@ def seal(kind, conv, mbox, hlc, rid, exp, sign_seed, cert_raw, body_json, cek, p
     return env, sig_input, sig
 
 
+# §6.2
+def frame(ftype, payload):
+    return bytes([ftype]) + struct.pack(">I", len(payload)) + payload
+
+
+def json_frame(obj):
+    return frame(1, json.dumps(obj, separators=(",", ":")).encode())
+
+
+def blob_frame(blob_bytes):
+    return frame(2, hashlib.sha256(blob_bytes).hexdigest().encode() + blob_bytes)
+
+
 # §5
 def blob(plain, key):
     c = ChaCha20Poly1305(key)
@@ -219,6 +232,13 @@ def main():
                          "issuer_pub": ed_pub(hb_issuer).hex(), "hex": honour.hex()},
         "honour_badge_official": {"input": "as honour_badge, but badges 16 (Official check)", "hex": honour16.hex()},
         "reputation": reputation(),
+        "frames": {
+            "input": "compact JSON; the blob frame carries the empty-file blob above",
+            "blobs_done": json_frame({"t": "blobs_done"}).hex(),
+            "ack_1": json_frame({"t": "ack", "accepted": 1}).hex(),
+            "need": json_frame({"t": "need", "blobs": [H(empty).hex()]}).hex(),
+            "blob_empty_file": blob_frame(empty).hex(),
+        },
     }
     print(json.dumps(out, indent=2))
 
