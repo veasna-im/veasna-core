@@ -29,6 +29,11 @@ allow = [
 ]
 confidence-threshold = 0.9
 
+# SQLCipher (bundled by libsqlite3-sys) carries SQLite's public-domain blessing and a WTFPL file.
+[[licenses.exceptions]]
+crate = "libsqlite3-sys"
+allow = ["blessing", "WTFPL"]
+
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
