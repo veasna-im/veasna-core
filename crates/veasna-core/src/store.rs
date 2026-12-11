@@ -83,6 +83,22 @@ const MIGRATIONS: &[&str] = &[
         updated_ms INTEGER NOT NULL
     );
     "#,
+    // 4: read marks (PROTOCOL §4.5), profiles (§4.6), honour badges (§2.6), score stamps (§2.7)
+    r#"
+    ALTER TABLE messages ADD COLUMN read INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE contacts ADD COLUMN their_read_ms INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE contacts ADD COLUMN my_read_ms INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE profiles (
+        root BLOB PRIMARY KEY,
+        display_name TEXT NOT NULL,
+        avatar TEXT,
+        updated_ms INTEGER NOT NULL
+    );
+    CREATE TABLE avatar_envs (env_id TEXT PRIMARY KEY, sha256 TEXT NOT NULL);
+    CREATE TABLE honour (raw BLOB PRIMARY KEY, subject BLOB NOT NULL, issued_ms INTEGER NOT NULL);
+    CREATE INDEX honour_subject ON honour(subject);
+    CREATE TABLE stamps (subject BLOB PRIMARY KEY, raw BLOB NOT NULL, issued_ms INTEGER NOT NULL);
+    "#,
 ];
 
 /// An open store.

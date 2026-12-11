@@ -32,8 +32,17 @@ fn tell(from: &Node, to: &Node) {
     }
 }
 
+/// The next event, past the profile a new contact sends with its accept (§4.6).
 async fn next(rx: &mut tokio::sync::broadcast::Receiver<Event>) -> Event {
-    tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.expect("event in time").expect("event")
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(20), rx.recv())
+            .await
+            .expect("event in time")
+            .expect("event");
+        if !matches!(ev, Event::ProfileChanged { .. } | Event::BadgesChanged { .. }) {
+            return ev;
+        }
+    }
 }
 
 /// The next event that is not an ignored note (delivery reports arrive as those).

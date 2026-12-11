@@ -4,6 +4,7 @@ Plain-language notes for people who use or build on veasna-core. Newest first.
 
 ## Unreleased
 
+- Read ticks: `mark_read` tells a contact you read their messages, and their app shows ✓✓ on yours; unread counts per contact. Profiles: set your name and picture (`set_profile`); contacts get them, and `avatar` opens theirs. Badges and reputation: honour certificates and relay-signed score stamps are checked and kept, fetched from the relays for you and your contacts (`refresh_reputation`, `rep` in `veasna-cli`), and shown in `person`.
 - Devices are found by key through the relays' address services (pkarr), and publish their home relay there (never their addresses). Contacts whose card has no address hint, such as an ImCloud card that names only a Mini LAN Agent, are now reached.
 - `Node::status()`: online or not, home relay, offline-mail relays up, messages waiting, relay list in use (`status` in `veasna-cli`).
 - Pairing codes work: one device makes an 8-digit code, the other types it, and both become contacts without a further question. The code meets through a relay's pairing slots. `veasna-cli`: `pair`, `pair-join <code>`.

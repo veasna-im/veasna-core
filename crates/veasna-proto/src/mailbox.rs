@@ -246,6 +246,21 @@ pub enum Frame {
     RdvOk {
         slot: u16,
     },
+    /// A person's score stamp (veasna-relay PROTOCOL.md, `reputation`). Anyone may ask.
+    RepStamp {
+        root: String,
+    },
+    RepStampOk {
+        stamp: String,
+    },
+    /// A person's honour badge certificates, oldest first.
+    RepBadges {
+        root: String,
+    },
+    RepBadgesOk {
+        #[serde(default)]
+        certs: Vec<String>,
+    },
     /// A frame this version doesn't know (another feature of the relay). Never sent.
     #[serde(skip_serializing)]
     Unknown,

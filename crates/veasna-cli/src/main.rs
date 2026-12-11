@@ -183,6 +183,7 @@ commands:
   jassica                 add the loopback test contact, who answers every message
   relays                  show the signed relay list in use
   status                  online or not, home relay, mail relays, messages waiting
+  rep [ROOT]              reputation level and badges (yours, or anyone's by root key), from a relay
   waiting                 messages not yet delivered, per device
   whoami                  your name, fingerprint, root key and device
   quit";
@@ -261,6 +262,34 @@ async fn repl(node: Arc<Node>) {
                 match r {
                     Ok(root) => println!("* paired with {}: you are contacts now", &hex::encode(root)[..8]),
                     Err(e) => println!("* pairing failed: {e}"),
+                }
+            });
+            continue;
+        }
+        // Reputation asks a relay: it runs beside the prompt too.
+        if cmd == "rep" {
+            let n = node.clone();
+            let arg = rest.trim().to_string();
+            tokio::spawn(async move {
+                let mut root = n.core().root();
+                if !arg.is_empty() && hex::decode_to_slice(&arg, &mut root).is_err() {
+                    return println!("* rep takes a 64-hex root key");
+                }
+                if let Err(e) = n.refresh_reputation(&root).await {
+                    println!("* reputation: {e}");
+                }
+                let c = n.core();
+                let badges = c.badges(&root).unwrap_or(0);
+                match c.reputation(&root, now()) {
+                    Ok(Some(r)) => println!(
+                        "* {}: {} (level {}, score {}){} · badges {badges:#07b}",
+                        &arg.get(..8).unwrap_or("you"),
+                        r.level_name,
+                        r.level,
+                        r.score,
+                        if r.username.is_empty() { String::new() } else { format!(" @@{}", r.username) },
+                    ),
+                    _ => println!("* no score stamp · badges {badges:#07b}"),
                 }
             });
             continue;

@@ -15,7 +15,11 @@ fn carry(from: &mut Core, to: &mut Core, now: i64) -> Vec<Event> {
         let mut ids = Vec::new();
         for e in &o.envelopes {
             if o.device_sign_pub == to.cert().device_sign_pub {
-                events.push(to.receive(e, now).expect("receive"));
+                // The profile a new contact sends with its accept (§4.6) is not what these test.
+                match to.receive(e, now).expect("receive") {
+                    Event::ProfileChanged { .. } => {}
+                    ev => events.push(ev),
+                }
                 ids.push(e.id.clone());
             }
         }
