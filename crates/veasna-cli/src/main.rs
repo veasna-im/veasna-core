@@ -183,6 +183,9 @@ commands:
   jassica                 add the loopback test contact, who answers every message
   relays                  show the signed relay list in use
   status                  online or not, home relay, mail relays, messages waiting
+  read N                  mark chat N read (the contact's app shows ✓✓)
+  profile NAME [PIC|-]    set your name and picture (.jpg/.png; - removes it)
+  whois N                 contact N's name, picture, badges and level
   rep [ROOT]              reputation level and badges (yours, or anyone's by root key), from a relay
   waiting                 messages not yet delivered, per device
   whoami                  your name, fingerprint, root key and device
@@ -231,6 +234,13 @@ async fn repl(node: Arc<Node>) {
                     println!("< [{}] #{message_id} file arrived (save {message_id})", &contact_hex[..8])
                 }
                 Event::RelaysChanged => println!("* a newer relay list arrived; restart to use it"),
+                Event::MessagesRead { contact_hex, by_me: false } => {
+                    println!("* [{}] read your messages", &contact_hex[..8])
+                }
+                Event::ProfileChanged { root_hex } => println!("* [{}] profile changed", &root_hex[..8]),
+                Event::BadgesChanged { root_hex } => {
+                    println!("* [{}] badges or level changed", &root_hex[..8])
+                }
                 _ => {}
             }
         }
@@ -430,7 +440,11 @@ async fn repl(node: Arc<Node>) {
                         node.core().messages(&root_of(&c).ok_or("bad id")?, 30).map_err(|e| e.to_string())?
                     {
                         let who = if m.outgoing { "me" } else { c.name.as_str() };
-                        let tick = if m.outgoing && m.delivered { " ✓" } else { "" };
+                        let tick = match (m.outgoing, m.delivered, m.read) {
+                            (true, _, true) => " ✓✓ read",
+                            (true, true, _) => " ✓ delivered",
+                            _ => "",
+                        };
                         let what = if m.deleted {
                             "(deleted)".to_string()
                         } else if let Some(f) = &m.file {
@@ -440,6 +454,62 @@ async fn repl(node: Arc<Node>) {
                         };
                         println!("#{} {who}: {what}{tick}", m.id);
                     }
+                }
+                "read" => {
+                    let c = pick(&node, rest).ok_or("no such contact")?;
+                    let sent = node
+                        .core()
+                        .mark_read(&root_of(&c).ok_or("bad id")?, now())
+                        .map_err(|e| e.to_string())?;
+                    node.kick();
+                    println!(
+                        "{}",
+                        if sent { "marked read; they get a read note" } else { "nothing new to mark" }
+                    );
+                }
+                "profile" => {
+                    // profile NAME [picture.jpg|-]   ("-" removes the picture)
+                    let (name, pic) = match rest.rsplit_once(' ') {
+                        Some((n, p))
+                            if p == "-"
+                                || p.ends_with(".jpg")
+                                || p.ends_with(".jpeg")
+                                || p.ends_with(".png") =>
+                        {
+                            (n, Some(p))
+                        }
+                        _ => (rest, None),
+                    };
+                    let change = match pic {
+                        None => veasna_core::AvatarChange::Keep,
+                        Some("-") => veasna_core::AvatarChange::Remove,
+                        Some(path) => veasna_core::AvatarChange::Set {
+                            bytes: std::fs::read(path).map_err(|e| e.to_string())?,
+                            mime_type: if path.ends_with(".png") { "image/png" } else { "image/jpeg" }.into(),
+                        },
+                    };
+                    node.core().set_profile(name, change, now()).map_err(|e| e.to_string())?;
+                    node.kick();
+                    println!("profile saved; approved contacts get it");
+                }
+                "whois" => {
+                    let c = pick(&node, rest).ok_or("no such contact")?;
+                    let root = root_of(&c).ok_or("bad id")?;
+                    let core = node.core();
+                    let p = core.person(&root, now()).map_err(|e| e.to_string())?;
+                    let pic = match core.avatar(&root).map_err(|e| e.to_string())? {
+                        Some((mime, b)) => format!("{mime}, {} bytes", b.len()),
+                        None if p.avatar.is_some() => "on its way".into(),
+                        None => "none".into(),
+                    };
+                    println!(
+                        "{} · picture {pic} · badges {:#07b} · {}",
+                        p.name,
+                        p.badges,
+                        p.reputation
+                            .map(|r| format!("{} (level {})", r.level_name, r.level))
+                            .unwrap_or("no stamp".into())
+                    );
                 }
                 "peer" => {
                     let (dev, addr) = rest.split_once(' ').ok_or("usage: peer <device hex> <ip:port>")?;
