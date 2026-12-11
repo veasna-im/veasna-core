@@ -30,6 +30,8 @@ frame decoder has run for an hour without a crash.
 
 ## M2 — Two devices talk (`veasna-cli`)
 
+- [x] `veasna-cli`: init, restore, phrase, run (link, add, contacts, accept, send, chat, peer)
+
 - [x] SQLCipher store and migrations
 - [x] Engine without a network: account (create, restore from 24 words), contacts, messages, edits, deletes, reactions, outbox with back-off
 - [x] iroh endpoint, `hello` and `push` (pipelined, one round trip)

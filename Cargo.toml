@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/veasna-proto", "crates/veasna-core"]
+members = ["crates/veasna-proto", "crates/veasna-core", "crates/veasna-cli"]
 
 [workspace.package]
 version = "0.0.1"
@@ -32,6 +32,9 @@ iroh = { version = "1.6", default-features = false, features = ["tls-ring"] }
 tracing = "0.1"
 socket2 = { version = "0.6", features = ["all"] }
 tempfile = "3"
+veasna-core = { path = "crates/veasna-core", version = "0.0.1" }
+clap = { version = "4", features = ["derive"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
