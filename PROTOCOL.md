@@ -398,6 +398,11 @@ come from the relays' own records.
 The relay endpoints (ledger, stamps, registrar, badge certificates, leases, directory, reports) are
 specified in veasna-relay's PROTOCOL.md.
 
+**Lite v0.1** reads stamps and badges only: it asks a listed relay with the `reputation` feature
+(`rep_stamp`, `rep_badges`) for its own and its contacts' about every 6 hours and when a profile
+is opened, keeps the valid ones, and passes its own on in `honour_certs` and `rep` notes. A stamp in
+a `rep` note counts only when it is about the sender.
+
 Vectors: `reputation` (test owner seed `0x55`×32, so tests trust that key instead of the real one).
 
 ## 3. Contacts
@@ -600,6 +605,17 @@ The body is JSON. Unknown fields MUST be ignored. Fields Lite v0.1 sends or read
 
 A **note** is an `edit` envelope with no `edit_target_id`. Notes carry control data that older
 apps can safely ignore.
+
+**Read marks.** When a chat is on screen and the window is visible, the reader sends
+`read_up_to_ms` = the `hlc_ms` of the newest incoming message, to the contact and its own devices,
+only when it moved forward and only for approved contacts. A receiver from the contact shows the read
+tick (✓✓) on every outgoing message with `hlc_ms ≤ read_up_to_ms` (which also counts as
+delivered). A receiver on the reader's own device moves its own read mark, so the unread count
+clears there too.
+
+**Who gets the profile, badges and stamp.** On becoming approved contacts, each side sends the
+other its `mailbox_helper`, `profile` (§4.6), `honour_certs` (§2.6, if it holds any) and `rep`
+(§2.7.5, if it has a valid stamp), each alone in a note.
 
 **The one-field rule.** A body field added to the protocol later MUST travel **alone** in a note of
 its own. An app that doesn't know the field then ignores one note, and keeps reading everything
@@ -1046,6 +1062,7 @@ HLC (§4.1) keeps a device's own envelopes in order even when its clock steps ba
 
 | Date | Change |
 |---|---|
+| 2026-12-11 | §4.5 read marks (`read_up_to_ms` compares with `hlc_ms`) and the notes new contacts send each other; §2.7.5 what Lite reads from the relays. |
 | 2026-12-11 | §6.4 pkarr publishes the home relay only; it finds contacts whose card has no device hint. |
 | 2026-12-11 | §3.2 pairing through relay slots step by step; §10 `/relay` URL path, mailbox and slot choice from the list. |
 | 2026-12-11 | §9 written out from veasna-relay's protocol: passes are HKDF-derived from the root seed (not random), the session and frame fields, `ack` rides on `fetch`; `mailbox` vector. |

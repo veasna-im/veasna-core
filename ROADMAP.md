@@ -23,7 +23,8 @@ are small, self-contained and covered by test vectors.
 - [x] §6.2 / §7.2 frame codec (exact fields in PROTOCOL draft 0.3)
 - [x] §6.3 beacon tag and packet
 - [x] §2.6 honour certificates (verify, the deciding certificate)
-- [ ] §2.7 reputation records
+- [x] §2.7 score stamps (verify; Lite reads stamps and badges from the relays)
+- [ ] §2.7 the other reputation records (endorsements, names, witnesses)
 
 **Done when** every vector passes and fuzzing (`cargo fuzz`) of `open`, the card parser and the
 frame decoder has run for an hour without a crash.
@@ -51,7 +52,8 @@ and across the internet through a public veasna-relay.
 - [ ] §8 device linking (finalise the spec, then the code and its vectors)
 - [ ] §7 own-device sync, for contacts and history
 - [x] §9 relay mailbox: passes, register, put, fetch (relays from the signed relay list still to wire; for now `--mailbox`)
-- [ ] Read receipts (delivery reports are sent since M2)
+- [x] Read receipts (`read_up_to_ms`; delivery reports are sent since M2)
+- [x] Profiles: name and picture (§4.6), honour badges and score stamps shown for contacts
 
 **Done when** a message sent while Bob's laptop is off arrives when it starts, and a newly linked
 laptop shows the whole chat history.

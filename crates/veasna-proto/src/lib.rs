@@ -18,6 +18,7 @@ pub mod identity;
 pub mod mailbox;
 pub mod pairing;
 pub mod relay_list;
+pub mod rep;
 mod util;
 
 pub use error::{Error, Result};

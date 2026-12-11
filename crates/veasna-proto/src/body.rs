@@ -74,6 +74,19 @@ pub struct DeliveryReport {
     pub items: Vec<DeliveryItem>,
 }
 
+/// The `rep` note (PROTOCOL §2.7.5): the sender's score stamp, and their name certificate with its
+/// witnesses. Lite reads only the stamp.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepNote {
+    pub stamp: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub witnesses: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<String>,
+}
+
 /// The body fields Lite v0.1 sends or reads. Everything else is ignored.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Body {
@@ -114,6 +127,9 @@ pub struct Body {
     /// Where the sender's offline mail waits, and the pass to leave it (§9.3).
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub mailbox_helper: Option<crate::mailbox::MailboxHelper>,
+    /// The sender's score stamp (§2.7.5).
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub rep: Option<RepNote>,
 }
 
 impl Body {

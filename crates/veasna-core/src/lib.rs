@@ -10,10 +10,12 @@
 mod error;
 pub mod loopback;
 pub mod net;
+mod people;
 pub mod relays;
 mod store;
 
 pub use error::{Error, Result};
+pub use people::{AvatarChange, Person, Reputation};
 pub use store::Store;
 
 use rusqlite::{OptionalExtension, params};
@@ -79,6 +81,12 @@ pub struct Contact {
     pub note: String,
     pub fingerprint: String,
     pub safety_number: String,
+    /// Their messages after our read mark.
+    pub unread: u32,
+    /// SHA-256 of their picture's blob, if they sent one (changes with the picture).
+    pub avatar: Option<String>,
+    /// Their badges (§2.6), 0 for none.
+    pub badges: u32,
 }
 
 /// A chat message as the UI shows it.
@@ -95,6 +103,8 @@ pub struct Message {
     pub deleted: bool,
     /// Reached at least one of the other side's devices.
     pub delivered: bool,
+    /// The other side read it (their `read_up_to_ms`, §4.5). Outgoing messages only.
+    pub read: bool,
     /// `(emoji, sender root hex)`.
     pub reactions: Vec<(String, String)>,
     /// The attached file, if any (PROTOCOL §5).
@@ -145,6 +155,19 @@ pub enum Event {
     },
     /// A newer signed relay list arrived (§10). Restart the device to use it.
     RelaysChanged,
+    /// The contact read our messages, or (`by_me`) we read theirs on another device.
+    MessagesRead {
+        contact_hex: String,
+        by_me: bool,
+    },
+    /// A name or picture changed (a contact's, or ours from another device).
+    ProfileChanged {
+        root_hex: String,
+    },
+    /// Someone's badges or reputation changed.
+    BadgesChanged {
+        root_hex: String,
+    },
 }
 
 /// Envelopes waiting for one device.
@@ -384,6 +407,9 @@ impl Core {
                 note,
                 fingerprint: identity::identity_fingerprint(&root),
                 safety_number: identity::safety_number(&me, &root),
+                unread: self.unread_count(&root)?,
+                avatar: self.person(&root, 0).ok().and_then(|p| p.avatar),
+                badges: self.badges(&root)?,
             });
         }
         Ok(out)
@@ -458,7 +484,7 @@ impl Core {
             b.contact_accept = Some(ContactAccept { certs_hex: vec![hex::encode(self.cert.to_bytes())] })
         });
         self.send(root, Kind::Edit, &body, false, now_ms)?;
-        self.send_helper(root, now_ms)?;
+        self.welcome_notes(root, now_ms)?;
         Ok(())
     }
 
@@ -678,7 +704,7 @@ impl Core {
                             now_ms,
                         )?;
                         self.send_accept(&sender, now_ms)?;
-                        self.send_helper(&sender, now_ms)?;
+                        self.welcome_notes(&sender, now_ms)?;
                         Ok(Event::ContactAccepted { root_hex: peer_hex })
                     }
                     // Already approved, but the other side still thinks its request is waiting (for
@@ -702,7 +728,7 @@ impl Core {
                 self.import_certs(&sender, &acc.certs_hex, now_ms)?;
                 if state == Some(ContactState::RequestedOut) {
                     self.upsert_contact(&sender, None, ContactState::Approved, "", now_ms)?;
-                    self.send_helper(&sender, now_ms)?;
+                    self.welcome_notes(&sender, now_ms)?;
                     return Ok(Event::ContactAccepted { root_hex: peer_hex });
                 }
             }
@@ -724,6 +750,29 @@ impl Core {
                     )?;
                 }
                 return Ok(Event::Ignored);
+            }
+            if let Some(up_to) = body.read_up_to_ms {
+                return self.take_read(&sender, &peer, up_to);
+            }
+            if let Some(p) = &body.profile {
+                return self.take_profile(&sender, &env.id, p, now_ms);
+            }
+            if let Some(certs) = &body.honour_certs {
+                let changed = self.keep_honour(certs)?;
+                if changed.contains(&me) && sender != me {
+                    self.honour_changed(now_ms)?;
+                }
+                return Ok(changed
+                    .first()
+                    .map(|r| Event::BadgesChanged { root_hex: hex::encode(r) })
+                    .unwrap_or(Event::Ignored));
+            }
+            if let Some(r) = &body.rep {
+                // A stamp about the sender only, from a relay in our current list.
+                return Ok(match self.keep_stamp(&r.stamp, Some(&sender), now_ms) {
+                    Ok(true) => Event::BadgesChanged { root_hex: hex::encode(sender) },
+                    _ => Event::Ignored,
+                });
             }
             return Ok(Event::Ignored);
         }
@@ -860,6 +909,7 @@ impl Core {
             edited: r.get(6)?,
             deleted: r.get(7)?,
             delivered: r.get(9)?,
+            read: r.get(10)?,
             reactions: Vec::new(),
             file: self.file_info(&Body::parse(&body)),
         })
@@ -891,7 +941,7 @@ impl Core {
     }
 
     const MSG_COLS: &'static str =
-        "id, env_id, random_id, outgoing, hlc_ms, text, edited, deleted, body, delivered";
+        "id, env_id, random_id, outgoing, hlc_ms, text, edited, deleted, body, delivered, read";
 
     fn message_by_env(&self, env_id: &str) -> Result<Option<Message>> {
         let m = self
@@ -1042,6 +1092,9 @@ impl Core {
                 events.push(Event::FileReady { contact_hex: hex::encode(peer), message_id: id });
             }
         }
+        for root in self.avatar_owners(&sha)? {
+            events.push(Event::ProfileChanged { root_hex: hex::encode(root) });
+        }
         if events.is_empty() {
             return Err(Error::Invalid("no message points at that blob"));
         }
@@ -1093,6 +1146,9 @@ impl Core {
                 r.get(0)
             })
             .optional()?;
+        if body.is_none() {
+            return Ok(self.avatar_of_env(env_id)?.filter(|s| s.len() == 64));
+        }
         Ok(body
             .map(|b| Body::parse(&b))
             .and_then(|b| {
@@ -1279,7 +1335,7 @@ impl Core {
         mailbox::register_sig(&self.dev, relay_id, challenge)
     }
 
-    fn approved_roots(&self) -> Result<Vec<PublicKey>> {
+    pub(crate) fn approved_roots(&self) -> Result<Vec<PublicKey>> {
         let mut st = self.store.db.prepare("SELECT root FROM contacts WHERE state = ?1")?;
         let rows: Vec<Vec<u8>> = st
             .query_map(params![ContactState::Approved.as_str()], |r| r.get(0))?

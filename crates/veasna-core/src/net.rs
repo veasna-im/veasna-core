@@ -248,6 +248,7 @@ impl Node {
             tokio::spawn(Self::mailbox_loop(node.clone(), url, id));
         }
         tokio::spawn(Self::relay_list_loop(node.clone(), cfg.relay_list_urls.clone()));
+        tokio::spawn(Self::reputation_loop(node.clone()));
         if cfg.beacon {
             match beacon_socket() {
                 Ok(sock) => {
@@ -786,6 +787,100 @@ impl Node {
                     break;
                 }
             }
+            tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Reputation and badges from the relays (PROTOCOL §2.6, §2.7; veasna-relay `reputation`)
+
+    /// Asks the list's relays for a person's score stamp and badge certificates, and keeps the
+    /// valid ones. Anyone may ask. Returns true when something changed (and sends the event).
+    pub async fn refresh_reputation(&self, root: &PublicKey) -> NetResult<bool> {
+        let list = self
+            .core()
+            .relay_list(now_ms())
+            .ok()
+            .flatten()
+            .ok_or_else(|| NetError::Refused("no relay list yet".into()))?;
+        let mut last = NetError::Refused("no relay in the list keeps reputation".into());
+        for r in list.relays.iter().filter(|r| r.has("reputation")) {
+            let (Some(ep), Ok(url)) =
+                (r.endpoint.as_deref(), crate::relays::base_url(&r.url).parse::<RelayUrl>())
+            else {
+                continue;
+            };
+            let mut id = [0u8; 32];
+            if hex::decode_to_slice(ep, &mut id).is_err() {
+                continue;
+            }
+            match self.ask_reputation(&url, &id, root).await {
+                Ok(changed) => {
+                    if changed {
+                        let _ = self.events.send(Event::BadgesChanged { root_hex: hex::encode(root) });
+                    }
+                    return Ok(changed);
+                }
+                Err(e) => {
+                    tracing::debug!("reputation from {}: {e}", r.name);
+                    last = e;
+                }
+            }
+        }
+        Err(last)
+    }
+
+    async fn ask_reputation(
+        &self,
+        url: &RelayUrl,
+        relay_id: &PublicKey,
+        root: &PublicKey,
+    ) -> NetResult<bool> {
+        let mut s = self.relay_session_for(url, relay_id, mailbox::MAILBOX_VERSION, "reputation").await?;
+        let root_hex = hex::encode(root);
+        s.write(&mailbox::Frame::RepStamp { root: root_hex.clone() }).await?;
+        let stamp = loop {
+            match s.read().await? {
+                mailbox::Frame::RepStampOk { stamp } => break stamp,
+                mailbox::Frame::Error { code, message } => {
+                    return Err(NetError::Refused(format!("{code}: {message}")));
+                }
+                _ => {}
+            }
+        };
+        s.write(&mailbox::Frame::RepBadges { root: root_hex }).await?;
+        let certs = loop {
+            match s.read().await? {
+                mailbox::Frame::RepBadgesOk { certs } => break certs,
+                mailbox::Frame::Error { .. } => break Vec::new(),
+                _ => {}
+            }
+        };
+        s.close();
+        let now = now_ms();
+        let mut core = self.core();
+        let mut changed = core.keep_stamp(&stamp, Some(root), now).unwrap_or(false);
+        let honour = core.keep_honour(&certs).map_err(|e| NetError::Protocol(e.to_string()))?;
+        if honour.contains(&core.root()) {
+            let _ = core.honour_changed(now);
+        }
+        changed |= !honour.is_empty();
+        Ok(changed)
+    }
+
+    /// Keeps our own and our contacts' stamps and badges fresh: soon after start, then every
+    /// 6 hours (stamps are re-signed after 7 days and last 30).
+    async fn reputation_loop(self: Arc<Self>) {
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        loop {
+            let mut people = vec![self.core().root()];
+            people.extend(self.core().approved_roots().unwrap_or_default());
+            for p in people {
+                if let Err(e) = self.refresh_reputation(&p).await {
+                    tracing::debug!("reputation of {}: {e}", hex::encode(&p[..4]));
+                }
+            }
+            self.kick();
             tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
         }
     }

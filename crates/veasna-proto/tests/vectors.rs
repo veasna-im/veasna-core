@@ -413,3 +413,21 @@ fn mailbox_passes_and_registration() {
     let hello = mailbox::encode_frame(&mailbox::Frame::Hello { v: 2 }).expect("frame");
     assert_eq!(hello, bytes(&m["hello_v2_frame"]));
 }
+
+#[test]
+fn score_stamp() {
+    let v = v();
+    let r = &v["reputation"];
+    let relay = h32(&r["relay_pub"]);
+    let raw = bytes(&r["score_stamp"]);
+    let s = veasna_proto::rep::ScoreStamp::verify(&raw, &[relay], None).expect("valid stamp");
+    assert_eq!(s.subject, h32(&r["alice_pub"]));
+    assert_eq!((s.score, s.level, s.name.as_str()), (105, 1, "sok77"));
+    assert!(
+        veasna_proto::rep::ScoreStamp::verify(&raw, &[h32(&r["bob_pub"])], None).is_err(),
+        "unlisted relay"
+    );
+    let mut bad = raw.clone();
+    bad[20] ^= 1;
+    assert!(veasna_proto::rep::ScoreStamp::verify(&bad, &[relay], None).is_err(), "bad signature");
+}
