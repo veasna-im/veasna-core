@@ -477,7 +477,13 @@ SPAKE2, Ed25519 group (as in the RustCrypto `spake2` 0.4 crate):
 
 A wrong secret makes the card fail to open. The meeting point accepts only one joiner for each
 slot, so a guesser gets one try in 100 000. Relay messages for slots are defined in
-veasna-relay's PROTOCOL.md ("rendezvous").
+veasna-relay's PROTOCOL.md ("rendezvous"): the creator sends `rdv_open` and reads out the slot
+it gets; the joiner sends `rdv_join`. Each side sends its SPAKE2 message and then its sealed card
+as `rdv_send` data (the base64 text above), reads the other's with `rdv_wait`, and ends with
+`rdv_close` (`done`, or `wrong_code` when the card fails to open). Both then add the other's card
+(§3.3); the two requests cross, so both are approved without a question. Lite v0.1 always makes
+relay codes, and can't join a local-network code (990–999) yet: that meeting point is not
+specified here.
 
 ### 3.3 Request and accept
 
@@ -985,6 +991,11 @@ Accept a list only if **all** of these hold:
 Pass it on to every peer in `hello` and `hello_ok`. Fetch it from `https://<relay host>/relays.json`
 every 6 hours. Vector: `relay_list`.
 
+A relay's `url` may end in the iroh relay path, `/relay`. iroh adds that path itself, so a client
+takes it off and connects to the base URL (`https://relay.example.org/relay` → `https://relay.example.org/`).
+The first two relays with `relay_mailbox` and an `endpoint` are a device's own mailboxes (§9.2);
+a pairing code's slot is served by the relay whose `rdv_slots` range (`"450-899"`) holds it.
+
 | Feature | Meaning |
 |---|---|
 | `relay_mailbox` + `endpoint` | Secured mailbox on (§9) |
@@ -1033,6 +1044,7 @@ HLC (§4.1) keeps a device's own envelopes in order even when its clock steps ba
 
 | Date | Change |
 |---|---|
+| 2026-12-11 | §3.2 pairing through relay slots step by step; §10 `/relay` URL path, mailbox and slot choice from the list. |
 | 2026-12-11 | §9 written out from veasna-relay's protocol: passes are HKDF-derived from the root seed (not random), the session and frame fields, `ack` rides on `fetch`; `mailbox` vector. |
 | 2026-12-11 | §6.4 close the old connections of a device that dials in from a new address (it restarted). Found while sending the first file from Lite to ImCloud. |
 | 2026-12-11 | §3.3 a request from an approved root is answered with a fresh accept; §6.4 dial back the address a device dialed in from; §4.5 `delivery_report` fields explained. Found by the first Lite ↔ ImCloud P2P test. |

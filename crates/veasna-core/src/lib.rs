@@ -8,7 +8,9 @@
 //! Time is always passed in (`now_ms`), so the engine is deterministic under test.
 
 mod error;
+pub mod loopback;
 pub mod net;
+pub mod relays;
 mod store;
 
 pub use error::{Error, Result};
@@ -141,6 +143,8 @@ pub enum Event {
         contact_hex: String,
         message_id: i64,
     },
+    /// A newer signed relay list arrived (§10). Restart the device to use it.
+    RelaysChanged,
 }
 
 /// Envelopes waiting for one device.
@@ -392,6 +396,14 @@ impl Core {
             return Err(Error::Invalid("note is longer than 200 characters"));
         }
         let c = card::parse_link(link, now_ms)?;
+        self.add_card(c, note, now_ms)
+    }
+
+    /// Adds the person of a verified card and asks them to chat (§3.3).
+    pub(crate) fn add_card(&mut self, c: card::Card, note: &str, now_ms: i64) -> Result<PublicKey> {
+        if note.chars().count() > MAX_REQUEST_NOTE {
+            return Err(Error::Invalid("note is longer than 200 characters"));
+        }
         if c.root_pub == self.root() {
             return Err(Error::Invalid("that is your own card"));
         }
