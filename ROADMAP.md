@@ -32,10 +32,10 @@ frame decoder has run for an hour without a crash.
 
 - [x] SQLCipher store and migrations
 - [x] Engine without a network: account (create, restore from 24 words), contacts, messages, edits, deletes, reactions, outbox with back-off
-- [ ] iroh endpoint, `hello` and `push`
-- [ ] LAN beacon
+- [x] iroh endpoint, `hello` and `push` (pipelined, one round trip)
+- [x] LAN beacon (send every 20 s, recognise contacts and own devices, wake their mail)
 - [x] Contact request and accept (crossing requests approve both sides)
-- [ ] Outbox and delivery loop
+- [x] Outbox and delivery loop (wakes on send, on a device coming online, and every 30 s)
 - [ ] Loopback test account: the "Add Loopback Test" offer and the Jassica switches ([docs/features/loopback-test.md](docs/features/loopback-test.md))
 
 **Done when** `veasna-cli` on two laptops can add each other by link and chat on the same Wi-Fi,

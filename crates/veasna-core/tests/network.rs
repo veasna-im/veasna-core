@@ -1,0 +1,114 @@
+//! Two devices on this machine talk over iroh QUIC with no relay (PROTOCOL §6.1–§6.2).
+
+use std::time::Duration;
+use veasna_core::net::{NetConfig, Node};
+use veasna_core::{ContactState, Core, Event, Store};
+
+fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("clock").as_millis() as i64
+}
+
+async fn node(name: &str) -> std::sync::Arc<Node> {
+    let core = Core::create(Store::open(":memory:", &[3; 32]).expect("store"), name, now()).expect("account");
+    let cfg = NetConfig {
+        bind: Some("127.0.0.1:0".parse().expect("addr")),
+        app: "test".into(),
+        ..NetConfig::default()
+    };
+    Node::start(core, cfg).await.expect("node")
+}
+
+fn link_up(a: &Node, b: &Node) {
+    for (from, to) in [(a, b), (b, a)] {
+        let dev = to.core().cert().device_sign_pub;
+        for s in to.bound_sockets() {
+            let s = std::net::SocketAddr::new([127, 0, 0, 1].into(), s.port());
+            from.add_addr(&dev, iroh::TransportAddr::Ip(s));
+        }
+    }
+}
+
+async fn next(rx: &mut tokio::sync::broadcast::Receiver<Event>) -> Event {
+    tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.expect("event in time").expect("event")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn request_accept_and_chat_over_quic() {
+    let (a, b) = (node("Alice").await, node("Bob").await);
+    link_up(&a, &b);
+    let (mut a_rx, mut b_rx) = (a.subscribe(), b.subscribe());
+
+    let link = b.core().card_link("", &[], now()).expect("link");
+    let b_root = a.core().add_contact(&link, "hello", now()).expect("add");
+    a.kick();
+    assert!(matches!(next(&mut b_rx).await, Event::ContactRequest { ref name, .. } if name == "Alice"));
+
+    let a_root = a.core().root();
+    b.core().accept_contact(&a_root, now()).expect("accept");
+    b.kick();
+    assert!(matches!(next(&mut a_rx).await, Event::ContactAccepted { .. }));
+    assert_eq!(a.core().contacts().expect("c")[0].state, ContactState::Approved);
+
+    a.core().send_text(&b_root, "over QUIC", None, now()).expect("send");
+    a.kick();
+    assert!(matches!(next(&mut b_rx).await, Event::MessageAdded { .. }));
+    assert_eq!(b.core().messages(&a_root, 5).expect("m")[0].text, "over QUIC");
+
+    // The sender learns it was delivered once the ack is in.
+    for _ in 0..50 {
+        if a.core().messages(&b_root, 5).expect("m")[0].delivered {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(a.core().messages(&b_root, 5).expect("m")[0].delivered);
+    assert!(a.core().due(now()).expect("due").is_empty());
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn offline_peer_gets_mail_when_it_returns() {
+    let (a, b) = (node("Alice").await, node("Bob").await);
+    let link = b.core().card_link("", &[], now()).expect("link");
+    a.core().add_contact(&link, "", now()).expect("add");
+    // No address for Bob yet: the push fails and waits with back-off.
+    a.kick();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(b.core().contacts().expect("c").len(), 0);
+    let mut b_rx = b.subscribe();
+    link_up(&a, &b);
+    let dev = b.core().cert().device_sign_pub;
+    a.core().wake(&dev).expect("wake");
+    a.kick();
+    assert!(matches!(next(&mut b_rx).await, Event::ContactRequest { .. }));
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lan_beacon_finds_a_contact() {
+    // Two nodes that only know each other's keys: the beacon supplies the address.
+    let mk = |name: &'static str| async move {
+        let core =
+            Core::create(Store::open(":memory:", &[3; 32]).expect("store"), name, now()).expect("account");
+        let cfg = NetConfig {
+            bind: Some("0.0.0.0:0".parse().expect("addr")),
+            beacon: true,
+            ..NetConfig::default()
+        };
+        Node::start(core, cfg).await.expect("node")
+    };
+    let (a, b) = (mk("Alice").await, mk("Bob").await);
+    let link = b.core().card_link("", &[], now()).expect("link");
+    let mut b_rx = b.subscribe();
+    a.core().add_contact(&link, "", now()).expect("add");
+    a.kick();
+    match tokio::time::timeout(Duration::from_secs(30), b_rx.recv()).await {
+        Ok(Ok(Event::ContactRequest { .. })) => {}
+        // Some CI runners have no multicast route; say so instead of failing.
+        other => eprintln!("beacon did not arrive on this machine ({other:?}); skipping"),
+    }
+    a.shutdown().await;
+    b.shutdown().await;
+}

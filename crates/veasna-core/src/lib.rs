@@ -8,6 +8,7 @@
 //! Time is always passed in (`now_ms`), so the engine is deterministic under test.
 
 mod error;
+pub mod net;
 mod store;
 
 pub use error::{Error, Result};
@@ -864,6 +865,27 @@ impl Core {
             .db
             .execute("UPDATE outbox SET next_at_ms = 0 WHERE device_sign = ?1", params![&device_sign[..]])?;
         Ok(())
+    }
+
+    /// Where a device said (in its card) it can be dialled: `(relay URL, public addresses)`.
+    pub fn card_hint(&self, device_sign: &PublicKey) -> Result<Option<(String, Vec<SocketAddr>)>> {
+        let mut st = self.store.db.prepare("SELECT hints FROM contacts")?;
+        let want = hex::encode(device_sign);
+        for row in st.query_map([], |r| r.get::<_, String>(0))? {
+            let hints: Vec<(String, String, Vec<String>)> = serde_json::from_str(&row?).unwrap_or_default();
+            if let Some((_, relay, addrs)) = hints.into_iter().find(|(d, _, _)| *d == want) {
+                return Ok(Some((relay, addrs.iter().filter_map(|a| a.parse().ok()).collect())));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Device keys of everyone we know (contacts and our own other devices), for recognising
+    /// their LAN beacons (PROTOCOL §6.3).
+    pub fn known_device_keys(&self) -> Result<Vec<PublicKey>> {
+        let mut st = self.store.db.prepare("SELECT device_sign FROM devices WHERE device_sign != ?1")?;
+        let rows = st.query_map(params![&self.cert.device_sign_pub[..]], |r| r.get::<_, Vec<u8>>(0))?;
+        Ok(rows.filter_map(|r| r.ok()).filter_map(|k| key32(&k).ok()).collect())
     }
 
     /// Who may connect to us directly: our own devices and every non-blocked contact or
