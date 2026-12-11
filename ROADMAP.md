@@ -7,20 +7,23 @@ are small, self-contained and covered by test vectors.
 
 - [x] PROTOCOL.md draft 0.2 with test vectors
 - [x] Contributor docs, AGENTS.md, ADRs
-- [ ] CI: fmt, clippy, test, vectors, leak check, `cargo deny`
-- [ ] Issue and pull request templates
+- [x] CI: fmt, clippy, test, wasm build, vectors, leak check, `cargo deny`
+- [x] Issue and pull request templates
 
 ## M1 — `veasna-proto`: the pure protocol crate
 
-- [ ] 🟢 §2.2–2.3 certificates and revocations
-- [ ] 🟢 §2.5 derived ids and fingerprints
-- [ ] 🟢 24-word phrase ↔ root seed
-- [ ] 🟢 §5 blob encrypt and decrypt
-- [ ] 🟢 §10 relay list verify
-- [ ] §4 envelope seal, open and rewrap
+- [x] 🟢 §2.2–2.3 certificates and revocations
+- [x] 🟢 §2.5 derived ids and fingerprints
+- [x] 🟢 24-word phrase ↔ root seed
+- [x] 🟢 §5 blob encrypt and decrypt
+- [x] 🟢 §10 relay list verify
+- [x] §4 envelope seal, open and rewrap
 - [ ] §3.1 contact cards v1 and v2 (add card vectors to the spec)
 - [ ] §3.2 pairing handshake (add vectors)
 - [ ] §6.2 / §7.2 frame codec
+- [x] §6.3 beacon tag and packet
+- [x] §2.6 honour certificates (verify, the deciding certificate)
+- [ ] §2.7 reputation records
 
 **Done when** every vector passes and fuzzing (`cargo fuzz`) of `open`, the card parser and the
 frame decoder has run for an hour without a crash.

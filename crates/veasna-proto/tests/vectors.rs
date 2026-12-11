@@ -1,0 +1,299 @@
+//! Checks veasna-proto against test-vectors/vectors.json (see test-vectors/README.md).
+
+use serde_json::Value;
+use veasna_proto::envelope::{self, Envelope, Kind, Randomness, Seal};
+use veasna_proto::identity::*;
+use veasna_proto::{Error, beacon, blob, honour, relay_list::SignedRelayList};
+
+const VECTORS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test-vectors/vectors.json"));
+
+fn v() -> Value {
+    serde_json::from_str(VECTORS).expect("vectors.json parses")
+}
+
+fn h32(v: &Value) -> [u8; 32] {
+    hex::decode(v.as_str().expect("hex string")).expect("hex").try_into().expect("32 bytes")
+}
+
+fn h12(v: &Value) -> [u8; 12] {
+    hex::decode(v.as_str().expect("hex string")).expect("hex").try_into().expect("12 bytes")
+}
+
+fn bytes(v: &Value) -> Vec<u8> {
+    hex::decode(v.as_str().expect("hex string")).expect("hex")
+}
+
+struct Party {
+    root: RootKey,
+    dev: DeviceKeys,
+}
+
+fn party(v: &Value, who: &str) -> Party {
+    let k = &v["keys"][who];
+    let p = Party {
+        root: RootKey::from_seed(&h32(&k["root_seed"])),
+        dev: DeviceKeys::from_secrets(&h32(&k["device_sign_seed"]), &h32(&k["device_enc_sk"])),
+    };
+    assert_eq!(p.root.public(), h32(&k["root_pub"]), "{who} root_pub");
+    assert_eq!(p.dev.sign_public(), h32(&k["device_sign_pub"]), "{who} device_sign_pub");
+    assert_eq!(p.dev.enc_public(), h32(&k["device_enc_pub"]), "{who} device_enc_pub");
+    p
+}
+
+const T0: i64 = 1_767_225_600_000;
+
+fn certs(v: &Value) -> (Party, Party, DeviceCert, DeviceCert) {
+    let a = party(v, "alice");
+    let b = party(v, "bob");
+    let exp = T0 + 365 * DAY_MS;
+    let ac = DeviceCert::issue(&a.root, a.dev.sign_public(), a.dev.enc_public(), 1, T0, exp);
+    let bc = DeviceCert::issue(&b.root, b.dev.sign_public(), b.dev.enc_public(), 1, T0, exp);
+    (a, b, ac, bc)
+}
+
+#[test]
+fn device_certificate_and_revocation() {
+    let v = v();
+    let (a, _, ac, bc) = certs(&v);
+    assert_eq!(ac.to_bytes().to_vec(), bytes(&v["device_certificate"]["hex"]));
+    assert_eq!(bc.to_bytes().to_vec(), bytes(&v["bob_device_certificate"]["hex"]));
+    assert_eq!(DeviceCert::verify(&ac.to_bytes(), T0, &[]).expect("valid"), ac);
+
+    let rev = Revocation::issue(&a.root, a.dev.sign_public(), 1, T0 + 1000);
+    assert_eq!(rev.to_bytes().to_vec(), bytes(&v["device_revocation"]["hex"]));
+    let rev = Revocation::verify(&rev.to_bytes()).expect("valid revocation");
+    assert_eq!(DeviceCert::verify(&ac.to_bytes(), T0, &[rev]), Err(Error::Revoked));
+
+    // Expiry, tampering and the order of checks.
+    assert_eq!(DeviceCert::verify(&ac.to_bytes(), T0 + 366 * DAY_MS, &[]), Err(Error::Expired));
+    let mut bad = ac.to_bytes();
+    bad[120] ^= 1;
+    assert_eq!(DeviceCert::parse(&bad), Err(Error::BadSignature));
+    bad[0] ^= 1;
+    assert_eq!(DeviceCert::parse(&bad), Err(Error::WrongMagic));
+    assert_eq!(DeviceCert::parse(&bad[..199]), Err(Error::WrongLength));
+}
+
+#[test]
+fn derived_ids() {
+    let v = v();
+    let d = &v["derived_ids"];
+    let (a, b, _, _) = certs(&v);
+    let (ar, br) = (a.root.public(), b.root.public());
+    let conv = dm_conv_uid(&ar, &br);
+    assert_eq!(conv, h32(&d["dm_conv_uid"]));
+    assert_eq!(dm_conv_uid(&br, &ar), conv, "order does not matter");
+    assert_eq!(mailbox_tag(&br), h32(&d["mailbox_tag_bob"]));
+    assert_eq!(identity_fingerprint(&ar), d["identity_fingerprint_alice"]);
+    assert_eq!(safety_number(&ar, &br), d["safety_number"]);
+    assert_eq!(safety_number(&br, &ar), d["safety_number"]);
+    assert_eq!(local_dm_chat_id(&conv), d["local_dm_chat_id"].as_u64().expect("u64"));
+    assert_eq!(hex::encode(device_enc_id(&b.dev.enc_public())), d["device_enc_id_bob"]);
+}
+
+#[test]
+fn phrase_round_trip() {
+    // BIP-39 reference vector: all-zero 256-bit entropy.
+    let zero = [0u8; 32];
+    let words = seed_to_phrase(&zero);
+    assert_eq!(words.as_str(), format!("{} art", ["abandon"; 23].join(" ")));
+    assert_eq!(*phrase_to_seed(&format!("  {}  ", words.to_uppercase())).expect("parses"), zero);
+    let root = RootKey::generate();
+    assert_eq!(*phrase_to_seed(&root.phrase()).expect("parses"), *root.seed());
+    assert!(phrase_to_seed("abandon abandon abandon").is_err());
+    assert!(phrase_to_seed(&format!("{} abandon", ["abandon"; 23].join(" "))).is_err(), "checksum");
+}
+
+fn vector_seal(v: &Value) -> (Party, Party, DeviceCert, DeviceCert, Envelope) {
+    let (a, b, ac, bc) = certs(v);
+    let e = &v["envelope"];
+    let input = &e["input"];
+    let body = input["body_json"].as_str().expect("body");
+    let hlc = T0 + 123;
+    let seal = Seal {
+        kind: Kind::Message,
+        conv_uid: dm_conv_uid(&a.root.public(), &b.root.public()),
+        mailbox_tag: mailbox_tag(&b.root.public()),
+        hlc_ms: hlc,
+        random_id: 42,
+        expires_at_ms: hlc + envelope::DEFAULT_TTL_MS,
+        body_json: body,
+        sender: &a.dev,
+        sender_cert: &ac,
+        recipients: &[b.dev.enc_public(), a.dev.enc_public(), b.dev.enc_public()],
+    };
+    let rnd = Randomness {
+        cek: h32(&input["cek"]),
+        payload_nonce: h12(&input["payload_nonce"]),
+        wraps: input["wraps"]
+            .as_array()
+            .expect("wraps")
+            .iter()
+            .map(|w| (h32(&w["ephemeral_sk"]), h12(&w["nonce"])))
+            .collect(),
+    };
+    let sig_input =
+        envelope::signature_input(Kind::Message, &seal.conv_uid, &seal.mailbox_tag, hlc, 42, body.as_bytes());
+    assert_eq!(sig_input, bytes(&e["signature_input_hex"]));
+    let env = envelope::seal_with(&seal, &rnd).expect("seals");
+    (a, b, ac, bc, env)
+}
+
+#[test]
+fn envelope_seal_matches_vector() {
+    let v = v();
+    let (_, _, _, _, env) = vector_seal(&v);
+    let expected: Envelope = serde_json::from_value(v["envelope"]["envelope"].clone()).expect("envelope");
+    assert_eq!(env, expected);
+}
+
+#[test]
+fn envelope_open_by_both_devices() {
+    let v = v();
+    let (a, b, ac, _, env) = vector_seal(&v);
+    let wire = env.to_json();
+    let env = Envelope::from_json(&wire).expect("parses");
+    for who in [&b.dev, &a.dev] {
+        let o = env.open(who, T0 + 1000, &[]).expect("opens");
+        assert_eq!(o.body_json, v["envelope"]["input"]["body_json"]);
+        assert_eq!(o.sender_cert, ac);
+        assert_eq!(o.kind, Kind::Message);
+        assert_eq!(o.random_id, 42);
+    }
+    // A third device cannot open it until it is rewrapped (§7.2).
+    let c = DeviceKeys::generate();
+    assert_eq!(env.open(&c, T0, &[]).err(), Some(Error::NotForThisDevice));
+    let mut synced = env.clone();
+    synced.rewrap(&a.dev, &c.enc_public()).expect("rewraps");
+    assert_eq!(synced.id, env.id);
+    assert_eq!(
+        synced.open(&c, T0, &[]).expect("opens after rewrap").body_json,
+        v["envelope"]["input"]["body_json"]
+    );
+}
+
+#[test]
+fn envelope_refuses_tampering() {
+    let v = v();
+    let (a, b, _, _, env) = vector_seal(&v);
+    let mut e = env.clone();
+    e.hlc_ms += 1;
+    assert!(e.open(&b.dev, T0, &[]).is_err(), "id no longer matches");
+    let mut e = env.clone();
+    e.hlc_ms += 1;
+    e.id = e.compute_id().expect("id");
+    assert_eq!(e.open(&b.dev, T0, &[]).err(), Some(Error::DecryptFailed), "aad covers hlc");
+    let rev = Revocation::issue(&a.root, a.dev.sign_public(), 1, T0);
+    assert_eq!(env.open(&b.dev, T0, &[rev]).err(), Some(Error::Revoked));
+    assert_eq!(env.open(&b.dev, T0 + 400 * DAY_MS, &[]).err(), Some(Error::Expired));
+    let big = "x".repeat(envelope::MAX_ENVELOPE + 1);
+    assert_eq!(Envelope::from_json(&big).err(), Some(Error::TooLarge));
+}
+
+#[test]
+fn envelope_keeps_unknown_fields_and_body_bytes() {
+    let v = v();
+    let (a, b, ac, _, _) = vector_seal(&v);
+    // Unusual spacing and an unknown field must survive byte for byte (§4.4 step 3).
+    let body = r#"{ "text" : "hi",  "future_field": [1, 2.50, {"x":null}], "p2p_only":true }"#;
+    let env = envelope::seal(&Seal {
+        kind: Kind::Edit,
+        conv_uid: [7; 32],
+        mailbox_tag: [8; 32],
+        hlc_ms: T0,
+        random_id: -5,
+        expires_at_ms: 0,
+        body_json: body,
+        sender: &a.dev,
+        sender_cert: &ac,
+        recipients: &[b.dev.enc_public()],
+    })
+    .expect("seals");
+    let mut json: Value = serde_json::from_str(&env.to_json()).expect("json");
+    json["sender_pq_sig"] = Value::String("abcd".into());
+    let env2 = Envelope::from_json(&json.to_string()).expect("parses");
+    assert_eq!(env2.extra.get("sender_pq_sig"), Some(&Value::String("abcd".into())));
+    assert!(env2.to_json().contains("sender_pq_sig"));
+    assert_eq!(env2.open(&b.dev, T0, &[]).expect("opens").body_json, body);
+}
+
+#[test]
+fn blob_vectors() {
+    let v = v();
+    let b = &v["blob"];
+    let plain: Vec<u8> = (0..150_000u32).map(|i| (i % 251) as u8).collect();
+    let key = [0x44u8; 32];
+    let bl = blob::encrypt(&plain, &key).expect("encrypts");
+    assert_eq!(bl.len() as u64, b["length"].as_u64().expect("len"));
+    assert_eq!(hex::encode(blob::address(&bl)), b["sha256"]);
+    assert_eq!(hex::encode(&bl[..64]), b["first_64_hex"]);
+    assert_eq!(*blob::decrypt(&bl, &key).expect("decrypts"), plain);
+    let empty = blob::encrypt(&[], &key).expect("encrypts");
+    assert_eq!(hex::encode(&empty), b["empty_file_hex"]);
+    assert!(blob::decrypt(&empty, &key).expect("decrypts").is_empty());
+    // Truncation and tampering are caught.
+    assert!(blob::decrypt(&bl[..bl.len() - 1], &key).is_err());
+    let mut t = bl.clone();
+    t[100] ^= 1;
+    assert_eq!(blob::decrypt(&t, &key).err(), Some(Error::DecryptFailed));
+    // Dropping the final chunk and fixing the length still fails: the final flag is in the aad.
+    let mut cut = bl[..12 + 2 * (65_536 + 16)].to_vec();
+    cut[4..12].copy_from_slice(&(2u64 * 65_536).to_be_bytes());
+    assert!(blob::decrypt(&cut, &key).is_err());
+}
+
+#[test]
+fn beacon_vector() {
+    let v = v();
+    let b = &v["beacon"];
+    let pk = h32(&b["device_sign_pub"]);
+    let now = b["now_ms"].as_i64().expect("now");
+    assert_eq!(beacon::utc_day(now), b["utc_day"].as_i64().expect("day"));
+    assert_eq!(hex::encode(beacon::tag(&pk, beacon::utc_day(now))), b["tag"]);
+    let p = beacon::packet(&pk, now, 4242);
+    let (tag, port) = beacon::parse(&p).expect("parses");
+    assert_eq!(port, 4242);
+    assert!(beacon::matches(&tag, &pk, now + DAY_MS));
+    assert!(!beacon::matches(&tag, &pk, now + 3 * DAY_MS));
+}
+
+#[test]
+fn relay_list_vector() {
+    let v = v();
+    let r = &v["relay_list"];
+    let doc: SignedRelayList = serde_json::from_value(r["document"].clone()).expect("doc");
+    let resigned = SignedRelayList::sign(&h32(&r["signing_seed"]), doc.list.clone());
+    assert_eq!(resigned, doc);
+    let key = h32(&r["document"]["key"]);
+    let list = doc.verify(&[key], None, T0).expect("valid");
+    assert_eq!(list.seq, 1);
+    assert_eq!(list.relays[0].url, "https://relay.example.org/relay");
+    assert_eq!(doc.verify(&[[0; 32]], None, T0).err(), Some(Error::UntrustedSigner));
+    assert_eq!(doc.verify(&[key], Some(1), T0).err(), Some(Error::NotNewer));
+    assert_eq!(doc.verify(&[key], None, T0 - 2 * DAY_MS).err(), Some(Error::FromTheFuture));
+    let mut bad = doc.clone();
+    bad.list = bad.list.replace("Example", "Evil");
+    assert_eq!(bad.verify(&[key], None, T0).err(), Some(Error::BadSignature));
+}
+
+#[test]
+fn honour_vectors() {
+    let v = v();
+    let issuer = h32(&v["honour_badge"]["issuer_pub"]);
+    let c = honour::HonourCert::verify(&bytes(&v["honour_badge"]["hex"]), &[issuer]).expect("valid");
+    assert_eq!(c.known_badges(), honour::bits::TESTER | honour::bits::CONTRIBUTOR);
+    assert_eq!(c.subject, [0x22; 32]);
+    assert_eq!(c.serial, 0x0102030405060708);
+    let o = honour::HonourCert::verify(&bytes(&v["honour_badge_official"]["hex"]), &[issuer]).expect("valid");
+    assert_eq!(honour::check(o.known_badges()), honour::Check::Official);
+    assert_eq!(
+        honour::HonourCert::verify(&c.raw, &honour::TRUSTED_ISSUERS).err(),
+        Some(Error::UntrustedSigner),
+        "the test issuer is not the owner"
+    );
+    // Same date and serial: the greater bytes decide, the same way everywhere.
+    let pick = honour::deciding([&c, &o], &[0x22; 32]).expect("one");
+    assert_eq!(pick.raw, std::cmp::max(c.raw.clone(), o.raw.clone()));
+    assert_eq!(identity_fingerprint(&honour::OWNER_ISSUER), "732F-F2E7-A306-A894-62E6-5916");
+    assert_eq!(identity_fingerprint(&honour::OWNER_BACKUP_ISSUER), "7664-AF40-917B-55F8-3212-CC7B");
+}
