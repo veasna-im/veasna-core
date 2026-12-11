@@ -12,6 +12,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::{Notify, broadcast};
+use veasna_proto::beacon;
 use veasna_proto::frames::{self, Frame, Hint, Message};
 use veasna_proto::identity::{DeviceCert, PublicKey};
 
@@ -31,6 +32,8 @@ pub struct NetConfig {
     pub bind: Option<SocketAddr>,
     /// The app's version, sent in `hello` (§6.2).
     pub app: String,
+    /// Send and listen for LAN beacons (§6.3).
+    pub beacon: bool,
 }
 
 /// A running device: the engine, its endpoint and its background tasks.
@@ -99,6 +102,21 @@ async fn read_msg(recv: &mut RecvStream) -> NetResult<Message> {
     }
 }
 
+/// A UDP socket on the beacon port, shared with other apps on this machine, joined to the group.
+fn beacon_socket() -> std::io::Result<tokio::net::UdpSocket> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let (group, port) = beacon::BEACON_ADDR;
+    let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+    s.set_reuse_address(true)?;
+    #[cfg(unix)]
+    s.set_reuse_port(true)?;
+    s.set_nonblocking(true)?;
+    s.bind(&SocketAddr::from(([0, 0, 0, 0], port)).into())?;
+    s.join_multicast_v4(&group.into(), &std::net::Ipv4Addr::UNSPECIFIED)?;
+    s.set_multicast_loop_v4(true)?;
+    tokio::net::UdpSocket::from_std(s.into())
+}
+
 fn endpoint_id(key: &PublicKey) -> NetResult<iroh::EndpointId> {
     iroh::PublicKey::from_bytes(key).map_err(|e| NetError::Protocol(e.to_string()))
 }
@@ -135,6 +153,16 @@ impl Node {
         });
         tokio::spawn(Self::accept_loop(node.clone()));
         tokio::spawn(Self::delivery_loop(node.clone()));
+        if cfg.beacon {
+            match beacon_socket() {
+                Ok(sock) => {
+                    let sock = Arc::new(sock);
+                    tokio::spawn(Self::beacon_send(node.clone(), sock.clone()));
+                    tokio::spawn(Self::beacon_listen(node.clone(), sock));
+                }
+                Err(e) => tracing::warn!("LAN beacon off: {e}"),
+            }
+        }
         Ok(node)
     }
 
@@ -205,6 +233,49 @@ impl Node {
             }
         }
         (!h.relay.is_empty() || !h.addrs.is_empty()).then_some(h)
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // LAN beacon (§6.3)
+
+    fn quic_port(&self) -> Option<u16> {
+        self.endpoint.bound_sockets().iter().find(|s| s.is_ipv4()).map(|s| s.port())
+    }
+
+    async fn beacon_send(self: Arc<Self>, sock: Arc<tokio::net::UdpSocket>) {
+        let (group, port) = beacon::BEACON_ADDR;
+        let to = SocketAddr::from((group, port));
+        loop {
+            if let Some(quic) = self.quic_port() {
+                let me = self.core().cert().device_sign_pub;
+                let _ = sock.send_to(&beacon::packet(&me, now_ms(), quic), to).await;
+            }
+            tokio::time::sleep(Duration::from_millis(beacon::BEACON_EVERY_MS)).await;
+        }
+    }
+
+    async fn beacon_listen(self: Arc<Self>, sock: Arc<tokio::net::UdpSocket>) {
+        let mut buf = [0u8; 64];
+        loop {
+            let Ok((n, from)) = sock.recv_from(&mut buf).await else { continue };
+            let Some((tag, quic_port)) = beacon::parse(&buf[..n]) else { continue };
+            let known = self.core().known_device_keys().unwrap_or_default();
+            let now = now_ms();
+            if let Some(dev) = known.iter().find(|k| beacon::matches(&tag, k, now)) {
+                let addr = TransportAddr::Ip(SocketAddr::new(from.ip(), quic_port));
+                let fresh = self
+                    .addrs
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .entry(*dev)
+                    .or_default()
+                    .insert(addr);
+                if fresh {
+                    let _ = self.core().wake(dev);
+                    self.kick();
+                }
+            }
+        }
     }
 
     // -----------------------------------------------------------------------------------------

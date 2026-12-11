@@ -880,6 +880,14 @@ impl Core {
         Ok(None)
     }
 
+    /// Device keys of everyone we know (contacts and our own other devices), for recognising
+    /// their LAN beacons (PROTOCOL §6.3).
+    pub fn known_device_keys(&self) -> Result<Vec<PublicKey>> {
+        let mut st = self.store.db.prepare("SELECT device_sign FROM devices WHERE device_sign != ?1")?;
+        let rows = st.query_map(params![&self.cert.device_sign_pub[..]], |r| r.get::<_, Vec<u8>>(0))?;
+        Ok(rows.filter_map(|r| r.ok()).filter_map(|k| key32(&k).ok()).collect())
+    }
+
     /// Who may connect to us directly: our own devices and every non-blocked contact or
     /// requester. A stranger may connect only to send a contact request (PROTOCOL §6.2).
     pub fn is_blocked(&self, root: &PublicKey) -> Result<bool> {

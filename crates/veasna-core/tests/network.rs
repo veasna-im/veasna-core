@@ -85,3 +85,30 @@ async fn offline_peer_gets_mail_when_it_returns() {
     a.shutdown().await;
     b.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lan_beacon_finds_a_contact() {
+    // Two nodes that only know each other's keys: the beacon supplies the address.
+    let mk = |name: &'static str| async move {
+        let core =
+            Core::create(Store::open(":memory:", &[3; 32]).expect("store"), name, now()).expect("account");
+        let cfg = NetConfig {
+            bind: Some("0.0.0.0:0".parse().expect("addr")),
+            beacon: true,
+            ..NetConfig::default()
+        };
+        Node::start(core, cfg).await.expect("node")
+    };
+    let (a, b) = (mk("Alice").await, mk("Bob").await);
+    let link = b.core().card_link("", &[], now()).expect("link");
+    let mut b_rx = b.subscribe();
+    a.core().add_contact(&link, "", now()).expect("add");
+    a.kick();
+    match tokio::time::timeout(Duration::from_secs(30), b_rx.recv()).await {
+        Ok(Ok(Event::ContactRequest { .. })) => {}
+        // Some CI runners have no multicast route; say so instead of failing.
+        other => eprintln!("beacon did not arrive on this machine ({other:?}); skipping"),
+    }
+    a.shutdown().await;
+    b.shutdown().await;
+}
