@@ -17,7 +17,7 @@ pub use store::Store;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
-use veasna_proto::body::{Body, ContactAccept, ContactRequest};
+use veasna_proto::body::{Body, ContactAccept, ContactRequest, DeliveryItem, DeliveryReport};
 use veasna_proto::envelope::{self, Envelope, Kind, Seal};
 use veasna_proto::identity::{
     DAY_MS, DeviceCert, DeviceKeys, PublicKey, Revocation, RootKey, dm_conv_uid, mailbox_tag, phrase_to_seed,
@@ -27,6 +27,8 @@ use zeroize::Zeroizing;
 
 /// Longest contact request note, in characters (PROTOCOL §3.3).
 pub const MAX_REQUEST_NOTE: usize = 200;
+/// Items in one delivery report note (PROTOCOL §4.5).
+pub const MAX_REPORT_ITEMS: usize = 200;
 /// How long an outgoing envelope is retried (ARCHITECTURE.md §5).
 pub const OUTBOX_TTL_MS: i64 = 30 * DAY_MS;
 
@@ -567,6 +569,14 @@ impl Core {
         }
         let me = self.root();
         let body = Body::parse(&opened.body_json);
+        if tracing::enabled!(tracing::Level::TRACE) {
+            // Field names only: never log what people wrote.
+            let keys: Vec<String> =
+                serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&opened.body_json)
+                    .map(|m| m.keys().cloned().collect())
+                    .unwrap_or_default();
+            tracing::trace!("envelope {} kind {:?} body fields {keys:?}", env.id, opened.kind);
+        }
         // Which conversation partner this is about.
         let peer = if sender == me {
             self.peer_of_conv(&opened.conv_uid)?.ok_or(Error::NotAllowed)?
@@ -618,19 +628,15 @@ impl Core {
                             "",
                             now_ms,
                         )?;
-                        self.send(
-                            &sender,
-                            Kind::Edit,
-                            &Body::note(|b| {
-                                b.contact_accept =
-                                    Some(ContactAccept { certs_hex: vec![hex::encode(self.cert.to_bytes())] })
-                            }),
-                            false,
-                            now_ms,
-                        )?;
+                        self.send_accept(&sender, now_ms)?;
                         Ok(Event::ContactAccepted { root_hex: peer_hex })
                     }
-                    Some(ContactState::Approved) => Ok(Event::Ignored),
+                    // Already approved, but the other side still thinks its request is waiting (for
+                    // example both sides added each other's card): answer it again (PROTOCOL §3.3).
+                    Some(ContactState::Approved) => {
+                        self.send_accept(&sender, now_ms)?;
+                        Ok(Event::Ignored)
+                    }
                     // One pending request per sender: a newer one replaces the older.
                     _ => {
                         let note: String = req.note.chars().take(MAX_REQUEST_NOTE).collect();
@@ -652,6 +658,43 @@ impl Core {
             return Ok(Event::Ignored);
         }
         self.apply(&sender, &opened.conv_uid, env, &body, sender == me)
+    }
+
+    /// Tells a contact which of its messages reached this device (PROTOCOL §4.5 `delivery_report`),
+    /// in notes of at most 200 items. Only for approved contacts.
+    pub fn report_delivered(
+        &mut self,
+        to: &PublicKey,
+        items: &[(String, i64)],
+        via: &str,
+        device_name: &str,
+        now_ms: i64,
+    ) -> Result<()> {
+        self.require_approved(to)?;
+        for chunk in items.chunks(MAX_REPORT_ITEMS) {
+            let report = DeliveryReport {
+                device: device_name.to_string(),
+                items: chunk
+                    .iter()
+                    .map(|(env_id, random_id)| DeliveryItem {
+                        env_id: env_id.clone(),
+                        random_id: *random_id,
+                        via: via.to_string(),
+                        at_ms: now_ms,
+                    })
+                    .collect(),
+            };
+            self.send(to, Kind::Edit, &Body::note(|b| b.delivery_report = Some(report)), false, now_ms)?;
+        }
+        Ok(())
+    }
+
+    fn send_accept(&mut self, to: &PublicKey, now_ms: i64) -> Result<()> {
+        let accept = Body::note(|b| {
+            b.contact_accept = Some(ContactAccept { certs_hex: vec![hex::encode(self.cert.to_bytes())] })
+        });
+        self.send(to, Kind::Edit, &accept, false, now_ms)?;
+        Ok(())
     }
 
     fn peer_of_conv(&self, conv: &[u8; 32]) -> Result<Option<PublicKey>> {

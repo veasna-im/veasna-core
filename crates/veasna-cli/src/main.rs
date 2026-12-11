@@ -138,6 +138,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                 bind: Some(([0, 0, 0, 0], port).into()),
                 app: format!("veasna-cli {}", env!("CARGO_PKG_VERSION")),
                 beacon: !no_beacon,
+                device_name: "Veasna Lite (command line)".into(),
             };
             let node = Node::start(core, cfg).await.map_err(|e| e.to_string())?;
             repl(node).await;
@@ -155,7 +156,8 @@ commands:
   send <n> <text>         send a message
   chat <n>                show the last messages with n
   peer <device> <ip:port> tell the app where a device is (when the beacon can't)
-  whoami                  your name, fingerprint and device
+  waiting                 messages not yet delivered, per device
+  whoami                  your name, fingerprint, root key and device
   quit";
 
 fn pick(node: &Node, which: &str) -> Option<Contact> {
@@ -182,10 +184,15 @@ async fn repl(node: Arc<Node>) {
                     println!("* contact request from {name}: {note} (see `contacts`)")
                 }
                 Event::ContactAccepted { root_hex } => println!("* {} accepted your request", &root_hex[..8]),
-                Event::MessageAdded { contact_hex, .. } => {
+                Event::MessageAdded { contact_hex, message_id } => {
                     let mut root = [0u8; 32];
+                    // Several can arrive in one push: show the one this event is about.
                     if hex::decode_to_slice(&contact_hex, &mut root).is_ok()
-                        && let Some(m) = n2.core().messages(&root, 1).ok().and_then(|m| m.into_iter().last())
+                        && let Some(m) = n2
+                            .core()
+                            .messages(&root, 50)
+                            .ok()
+                            .and_then(|list| list.into_iter().find(|m| m.id == message_id))
                         && !m.outgoing
                     {
                         println!("< [{}] {}", &contact_hex[..8], m.text);
@@ -209,12 +216,27 @@ async fn repl(node: Arc<Node>) {
                 "" => {}
                 "help" => println!("{HELP}"),
                 "quit" | "exit" => std::process::exit(0),
+                "waiting" => match node.core().due(i64::MAX / 2) {
+                    Ok(list) if list.is_empty() => println!("nothing waiting to go out"),
+                    Ok(list) => {
+                        for o in list {
+                            println!(
+                                "{} message(s) waiting for device {} of {}",
+                                o.envelopes.len(),
+                                &hex::encode(o.device_sign_pub)[..8],
+                                &hex::encode(o.root)[..8]
+                            );
+                        }
+                    }
+                    Err(e) => println!("error: {e}"),
+                },
                 "whoami" => {
                     let c = node.core();
                     println!(
-                        "{} · fingerprint {} · device {}",
+                        "{} · fingerprint {} · root {} · device {}",
                         c.name(),
                         c.fingerprint(),
+                        hex::encode(c.root()),
                         hex::encode(c.cert().device_sign_pub)
                     );
                 }

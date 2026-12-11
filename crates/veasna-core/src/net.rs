@@ -22,6 +22,9 @@ const IO_TIMEOUT: Duration = Duration::from_secs(30);
 const DIAL_TIMEOUT: Duration = Duration::from_secs(12);
 const TICK: Duration = Duration::from_secs(30);
 
+/// The route words in delivery reports for envelopes that came straight from the sender's device.
+pub const VIA_DIRECT: &str = "direct P2P";
+
 /// How the endpoint reaches the world.
 #[derive(Clone, Debug, Default)]
 pub struct NetConfig {
@@ -34,6 +37,9 @@ pub struct NetConfig {
     pub app: String,
     /// Send and listen for LAN beacons (§6.3).
     pub beacon: bool,
+    /// This device's name in plain words ("Lite on the command line"), shown to contacts in
+    /// delivery reports (§4.5). Never an address. Empty: no name.
+    pub device_name: String,
 }
 
 /// A running device: the engine, its endpoint and its background tasks.
@@ -45,6 +51,7 @@ pub struct Node {
     events: broadcast::Sender<Event>,
     kick: Notify,
     app: String,
+    device_name: String,
 }
 
 /// Why a network step failed. Delivery failures are retried; they never reach the UI as errors.
@@ -150,6 +157,7 @@ impl Node {
             events,
             kick: Notify::new(),
             app: cfg.app,
+            device_name: cfg.device_name,
         });
         tokio::spawn(Self::accept_loop(node.clone()));
         tokio::spawn(Self::delivery_loop(node.clone()));
@@ -330,6 +338,13 @@ impl Node {
             }
         };
         self.note_hint(&remote, hint.as_ref());
+        // A device that reached us can be reached the same way (PROTOCOL §6.4): mail for it goes
+        // out even when we never heard its beacon and its card had no address. These are fresh, so
+        // they replace what we knew (an app that restarted listens on a new port).
+        let fresh: BTreeSet<TransportAddr> = conn.paths().iter().map(|p| p.remote_addr().clone()).collect();
+        if !fresh.is_empty() {
+            self.addrs.lock().unwrap_or_else(|p| p.into_inner()).insert(remote, fresh);
+        }
         let mine = hex::encode(self.core().cert().to_bytes());
         write_msg(
             &mut send,
@@ -356,12 +371,18 @@ impl Node {
         }
         let mut accepted = 0u32;
         let mut events = Vec::new();
+        // Messages from a contact that reached this device, for its delivery report (§4.5).
+        let mut reached: Vec<(String, i64)> = Vec::new();
         {
             let mut core = self.core();
             for env in envelopes.iter().take(frames::MAX_PUSH_ENVELOPES) {
                 match core.receive(env, now) {
                     Ok(Event::Duplicate) => {}
                     Ok(ev) => {
+                        tracing::debug!("envelope {} kind {}: {ev:?}", env.id, env.kind);
+                        if matches!(ev, Event::MessageAdded { .. }) {
+                            reached.push((env.id.clone(), env.random_id));
+                        }
                         accepted += 1;
                         events.push(ev);
                     }
@@ -369,6 +390,10 @@ impl Node {
                         tracing::debug!("envelope {} from {}: {e}", env.id, hex::encode(cert.user_root_pub))
                     }
                 }
+            }
+            if !reached.is_empty() && cert.user_root_pub != core.root() {
+                let _ =
+                    core.report_delivered(&cert.user_root_pub, &reached, VIA_DIRECT, &self.device_name, now);
             }
             // The device is online: anything waiting for it can go now.
             let _ = core.wake(&remote);
@@ -398,7 +423,12 @@ impl Node {
                     let r = node.push(&out.device_sign_pub, &out.root, out.envelopes).await;
                     let mut core = node.core();
                     match r {
-                        Ok(_) => {
+                        Ok(n) => {
+                            tracing::debug!(
+                                "pushed {} to {}: {n} accepted",
+                                ids.len(),
+                                hex::encode(out.device_sign_pub)
+                            );
                             let _ = core.delivered(&out.device_sign_pub, &ids);
                         }
                         Err(e) => {
