@@ -24,6 +24,7 @@ python3 test-vectors/vectors.py | diff - test-vectors/vectors.json && echo OK
 | `relay_list` | §10 |
 | `honour_badge`, `honour_badge_official` | §2.6 |
 | `reputation` | §2.7 (every record, the score formula; cross-checked against ImCloud's `reputation_v1.json`) |
+| `frames` | §6.2 (frame header, compact JSON frames, a blob frame with its hex hash) |
 
 Cross-checked on 2026-12-10: a second, independent implementation of the protocol reproduces every
 entry.
