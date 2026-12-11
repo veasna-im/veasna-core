@@ -223,3 +223,50 @@ async fn a_restarted_contact_is_reached_at_its_new_port() {
     a.shutdown().await;
     b.shutdown().await;
 }
+
+/// A message goes out at once while another own device is still being dialled (it never
+/// answers): sending never waits behind a slow or offline device.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_never_waits_for_an_offline_own_device() {
+    let (a, b) = (node("Alice").await, node("Bob").await);
+    link_up(&a, &b);
+    let mut b_rx = b.subscribe();
+    let link = b.core().card_link("", &[], now()).expect("link");
+    let b_root = a.core().add_contact(&link, "hello", now()).expect("add");
+    a.kick();
+    assert!(matches!(next(&mut b_rx).await, Event::ContactRequest { .. }));
+    let a_root = a.core().root();
+    b.core().accept_contact(&a_root, now()).expect("accept");
+    b.kick();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    // A second device of Alice's that is never there: its address is a socket that never answers.
+    let phrase = a.core().phrase();
+    let mut a2 = Core::restore(Store::open(":memory:", &[4; 32]).expect("store"), &phrase, "Alice", now())
+        .expect("a2");
+    a2.announce_self(now()).expect("announce");
+    // What it left in the own relay mailbox: its device certificate.
+    for e in a2.own_mail_due().expect("own mail") {
+        a.core().receive(&e, now()).expect("receive");
+    }
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").expect("silent socket");
+    a.add_addr(&a2.cert().device_sign_pub, iroh::TransportAddr::Ip(silent.local_addr().expect("addr")));
+
+    // The first message starts a dial to the silent device that takes the full dial timeout.
+    a.core().send_text(&b_root, "first", None, now()).expect("send");
+    let a2_dev = a2.cert().device_sign_pub;
+    let queued = a.core().due(now()).expect("due").iter().filter(|o| o.device_sign_pub == a2_dev).count();
+    assert!(queued > 0, "nothing queued for the second device");
+    a.kick();
+    assert!(matches!(next_shown(&mut b_rx).await, Event::MessageAdded { .. }));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // The second one must not wait for that dial to give up.
+    let t = std::time::Instant::now();
+    a.core().send_text(&b_root, "second", None, now()).expect("send");
+    a.kick();
+    let ev = tokio::time::timeout(Duration::from_secs(5), next_shown(&mut b_rx)).await;
+    assert!(matches!(ev, Ok(Event::MessageAdded { .. })), "second message took too long: {ev:?}");
+    assert!(t.elapsed() < Duration::from_secs(5));
+    drop(silent);
+}
