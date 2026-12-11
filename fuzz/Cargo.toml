@@ -1,0 +1,33 @@
+[package]
+name = "veasna-proto-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+veasna-proto = { path = "../crates/veasna-proto" }
+
+# Not part of the main workspace: `cargo fuzz` needs nightly.
+[workspace]
+
+[[bin]]
+name = "envelope_open"
+path = "fuzz_targets/envelope_open.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "card_parse"
+path = "fuzz_targets/card_parse.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "frame_decode"
+path = "fuzz_targets/frame_decode.rs"
+test = false
+doc = false
