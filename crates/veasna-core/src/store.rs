@@ -66,6 +66,14 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (env_id, device_sign)
     );
     "#,
+    // 2: encrypted file blobs (PROTOCOL §5), addressed by sha256 of the blob
+    r#"
+    CREATE TABLE blobs (
+        sha256 TEXT PRIMARY KEY,
+        data BLOB NOT NULL,
+        stored_ms INTEGER NOT NULL
+    );
+    "#,
 ];
 
 /// An open store.

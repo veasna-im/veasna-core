@@ -195,3 +195,67 @@ fn delivery_reports_are_notes_for_approved_contacts_only() {
     assert!(ev.iter().all(|e| matches!(e, Event::Ignored)), "{ev:?}");
     assert_eq!(a.messages(&b_root, 10).expect("m").len(), 1);
 }
+
+/// Alice and Bob, approved both ways.
+fn friends() -> (Core, Core) {
+    let (mut a, mut b) = (core("Alice"), core("Bob"));
+    let link = b.card_link("", &[], T0).expect("link");
+    a.add_contact(&link, "", T0).expect("add");
+    carry(&mut a, &mut b, T0 + 1);
+    b.accept_contact(&a.root(), T0 + 2).expect("accept");
+    carry(&mut b, &mut a, T0 + 3);
+    (a, b)
+}
+
+#[test]
+fn a_file_goes_as_a_message_and_a_blob() {
+    // PROTOCOL §5 and the `need` step of §6.2, carried by hand.
+    let (mut a, mut b) = friends();
+    let plain: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+    let sent = a.send_file(&b.root(), &plain, "../../etc/photo.jpg", "image/jpeg", T0 + 10).expect("file");
+    let f = sent.file.clone().expect("file info");
+    assert_eq!((f.file_name.as_str(), f.size, f.available), ("photo.jpg", 200_000, true));
+
+    let due = a.due(T0 + 11).expect("due");
+    let envs = due[0].envelopes.clone();
+    assert_eq!(a.blobs_of(&envs).expect("offer"), vec![f.sha256_hex.clone()]);
+    carry(&mut a, &mut b, T0 + 11);
+    let got = b.messages(&a.root(), 5).expect("m");
+    let m = got.last().expect("message");
+    assert!(!m.file.as_ref().expect("file").available);
+    assert!(b.file_bytes(m.id).is_err());
+
+    // Bob asks for the blob, refuses a wrong one, keeps the right one.
+    let want = b.wanted_blobs(&envs).expect("need");
+    assert_eq!(want, vec![f.sha256_hex.clone()]);
+    let data = a.blob(&want[0]).expect("blob").expect("held");
+    assert!(b.store_blob(&want[0], &data[1..], T0 + 12).is_err());
+    let ev = b.store_blob(&want[0].to_uppercase(), &data, T0 + 12).expect("store");
+    assert!(matches!(&ev[..], [Event::FileReady { message_id, .. }] if *message_id == m.id));
+    assert_eq!(&b.file_bytes(m.id).expect("open")[..], &plain[..]);
+    assert!(b.wanted_blobs(&envs).expect("need").is_empty());
+    assert!(b.message(m.id).expect("m").expect("m").file.expect("f").available);
+}
+
+#[test]
+fn blobs_nobody_points_at_are_refused() {
+    let (_a, mut b) = friends();
+    let data = veasna_proto::blob::encrypt(b"spam", &[1; 32]).expect("blob");
+    let sha = hex::encode(veasna_proto::blob::address(&data));
+    assert!(b.store_blob(&sha, &data, T0).is_err());
+    assert!(b.blob(&sha).expect("lookup").is_none());
+}
+
+#[test]
+fn an_empty_file_is_one_empty_chunk() {
+    let (mut a, mut b) = friends();
+    a.send_file(&b.root(), b"", "empty.txt", "", T0 + 10).expect("file");
+    let envs = a.due(T0 + 11).expect("due")[0].envelopes.clone();
+    carry(&mut a, &mut b, T0 + 11);
+    let sha = b.wanted_blobs(&envs).expect("need").remove(0);
+    let data = a.blob(&sha).expect("blob").expect("held");
+    b.store_blob(&sha, &data, T0 + 12).expect("store");
+    let m = b.messages(&a.root(), 1).expect("m").remove(0);
+    assert!(b.file_bytes(m.id).expect("open").is_empty());
+    assert_eq!(m.file.expect("f").mime_type, "application/octet-stream");
+}

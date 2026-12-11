@@ -4,6 +4,7 @@ Plain-language notes for people who use or build on veasna-core. Newest first.
 
 ## Unreleased
 
+- Files: send a file of up to 64 MiB to a contact (`file <n> <path>` in `veasna-cli`, `save <#>` to keep one that arrived). It travels encrypted, in the same exchange as its message, and works with ImCloud too. Mail for a contact whose app restarted no longer stalls for a minute.
 - Lite and ImCloud now chat with each other over direct P2P: contact request and accept either way, messages both ways, and ImCloud shows the delivered tick for messages Lite received. Lite answers at the address a device dialed in from, answers a repeated contact request with a fresh accept, and sends delivery reports. `veasna-cli` gains `waiting` and shows the root key in `whoami`.
 - `veasna-cli`: create or restore an account and chat from a terminal. Two copies on the same network find each other by themselves.
 - Two devices now talk over the network: each runs an iroh QUIC endpoint keyed by its device key, delivers waiting messages when the other side is reachable, and confirms delivery.

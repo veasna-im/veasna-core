@@ -17,7 +17,8 @@ pub use store::Store;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
-use veasna_proto::body::{Body, ContactAccept, ContactRequest, DeliveryItem, DeliveryReport};
+use veasna_proto::blob;
+use veasna_proto::body::{BlobRef, Body, ContactAccept, ContactRequest, DeliveryItem, DeliveryReport};
 use veasna_proto::envelope::{self, Envelope, Kind, Seal};
 use veasna_proto::identity::{
     DAY_MS, DeviceCert, DeviceKeys, PublicKey, Revocation, RootKey, dm_conv_uid, mailbox_tag, phrase_to_seed,
@@ -93,6 +94,22 @@ pub struct Message {
     pub delivered: bool,
     /// `(emoji, sender root hex)`.
     pub reactions: Vec<(String, String)>,
+    /// The attached file, if any (PROTOCOL §5).
+    pub file: Option<FileInfo>,
+}
+
+/// A file attached to a message.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileInfo {
+    pub file_name: String,
+    pub mime_type: String,
+    /// Size of the file itself (not of its encrypted blob).
+    pub size: u64,
+    pub sha256_hex: String,
+    /// The encrypted blob is on this device, so [`Core::file_bytes`] can open it.
+    pub available: bool,
+    /// Sent in several parts by another app; Lite v0.1 can't fetch it (PROTOCOL §5).
+    pub multi_part: bool,
 }
 
 /// What an incoming envelope changed, for the UI.
@@ -117,6 +134,11 @@ pub enum Event {
     MessageUpdated {
         contact_hex: String,
         env_id: String,
+    },
+    /// The file of a message arrived.
+    FileReady {
+        contact_hex: String,
+        message_id: i64,
     },
 }
 
@@ -791,6 +813,20 @@ impl Core {
             deleted: r.get(7)?,
             delivered: r.get(9)?,
             reactions: Vec::new(),
+            file: self.file_info(&Body::parse(&body)),
+        })
+    }
+
+    fn file_info(&self, body: &Body) -> Option<FileInfo> {
+        let b = body.blob.as_ref()?;
+        let multi_part = body.parts.as_ref().is_some_and(|p| !p.is_empty());
+        Some(FileInfo {
+            file_name: b.file_name.clone(),
+            mime_type: b.mime_type.clone(),
+            size: b.size,
+            sha256_hex: b.sha256_hex.to_ascii_lowercase(),
+            available: !multi_part && self.has_blob(&b.sha256_hex),
+            multi_part,
         })
     }
 
@@ -822,6 +858,18 @@ impl Core {
         m.map(|m| self.with_reactions(m)).transpose()
     }
 
+    /// One message by its local id.
+    pub fn message(&self, id: i64) -> Result<Option<Message>> {
+        let m = self
+            .store
+            .db
+            .query_row(&format!("SELECT {} FROM messages WHERE id = ?1", Self::MSG_COLS), params![id], |r| {
+                self.row_to_message(r)
+            })
+            .optional()?;
+        m.map(|m| self.with_reactions(m)).transpose()
+    }
+
     /// The last `limit` messages of a chat, oldest first.
     pub fn messages(&self, with: &PublicKey, limit: usize) -> Result<Vec<Message>> {
         let conv = dm_conv_uid(&self.root(), with);
@@ -836,6 +884,176 @@ impl Core {
         let mut out = rows.into_iter().map(|m| self.with_reactions(m)).collect::<Result<Vec<_>>>()?;
         out.reverse();
         Ok(out)
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Files (PROTOCOL §5)
+
+    /// Sends a file: encrypts it into one blob, keeps the blob to hand out when the other side's
+    /// devices ask for it (`need`, §6.2), and sends a message that points at it.
+    pub fn send_file(
+        &mut self,
+        to: &PublicKey,
+        plain: &[u8],
+        file_name: &str,
+        mime_type: &str,
+        now_ms: i64,
+    ) -> Result<Message> {
+        self.require_approved(to)?;
+        if blob::blob_len(plain.len() as u64) > blob::MAX_BLOB as u64 {
+            return Err(Error::Invalid("file is too big (one blob holds at most 64 MiB)"));
+        }
+        let key = blob::new_file_key();
+        let data = blob::encrypt(plain, &key)?;
+        let sha = hex::encode(blob::address(&data));
+        self.put_blob(&sha, &data, now_ms)?;
+        let mut body = Body::text("", Some(&self.name));
+        body.text = None;
+        body.blob = Some(BlobRef {
+            sha256_hex: sha,
+            size: plain.len() as u64,
+            mime_type: if mime_type.is_empty() {
+                "application/octet-stream".into()
+            } else {
+                mime_type.into()
+            },
+            file_name: clean_file_name(file_name),
+            file_key_hex: hex::encode(&key[..]),
+        });
+        let env = self.send(to, Kind::Message, &body, true, now_ms)?;
+        self.message_by_env(&env.id)?.ok_or(Error::Invalid("message not stored"))
+    }
+
+    /// The decrypted file of a message, once its blob is here.
+    pub fn file_bytes(&self, message_id: i64) -> Result<Zeroizing<Vec<u8>>> {
+        let body: String = self
+            .store
+            .db
+            .query_row("SELECT body FROM messages WHERE id = ?1", params![message_id], |r| r.get(0))
+            .optional()?
+            .ok_or(Error::Invalid("no such message"))?;
+        let b = Body::parse(&body).blob.ok_or(Error::Invalid("that message has no file"))?;
+        let data = self.blob(&b.sha256_hex)?.ok_or(Error::Invalid("the file has not arrived yet"))?;
+        let mut key = Zeroizing::new([0u8; 32]);
+        hex::decode_to_slice(&b.file_key_hex, &mut key[..]).map_err(|_| Error::Invalid("bad file key"))?;
+        Ok(blob::decrypt(&data, &key)?)
+    }
+
+    /// The blobs that these envelopes' messages point at and this device holds: what a dialer may
+    /// offer with a push. Only blobs of these envelopes, never anything else we hold.
+    pub fn blobs_of(&self, envelopes: &[Envelope]) -> Result<Vec<String>> {
+        let mut out = Vec::new();
+        for e in envelopes {
+            if let Some(sha) = self.blob_ref_of(&e.id)?
+                && self.has_blob(&sha)
+                && !out.contains(&sha)
+            {
+                out.push(sha);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The blobs a receiver asks for after taking these envelopes: files of stored messages that
+    /// are not here yet, at most [`veasna_proto::frames::MAX_NEED_BLOBS`].
+    pub fn wanted_blobs(&self, envelopes: &[Envelope]) -> Result<Vec<String>> {
+        let mut out = Vec::new();
+        for e in envelopes {
+            if out.len() >= veasna_proto::frames::MAX_NEED_BLOBS {
+                break;
+            }
+            if let Some(sha) = self.blob_ref_of(&e.id)?
+                && !self.has_blob(&sha)
+                && !out.contains(&sha)
+            {
+                out.push(sha);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Keeps a blob that arrived, if a stored message points at it and its bytes hash to it.
+    /// Returns the messages (with their contact) that can now open their file.
+    pub fn store_blob(&mut self, sha256_hex: &str, data: &[u8], now_ms: i64) -> Result<Vec<Event>> {
+        let sha = sha256_hex.to_ascii_lowercase();
+        if data.len() > blob::MAX_BLOB || hex::encode(blob::address(data)) != sha {
+            return Err(Error::Invalid("blob does not match its address"));
+        }
+        let mut st = self.store.db.prepare("SELECT id, conv, body FROM messages WHERE deleted = 0")?;
+        let rows: Vec<(i64, Vec<u8>, String)> =
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.filter_map(|r| r.ok()).collect();
+        drop(st);
+        let mut events = Vec::new();
+        for (id, conv, body) in rows {
+            let Some(b) = Body::parse(&body).blob else { continue };
+            if !b.sha256_hex.eq_ignore_ascii_case(&sha) {
+                continue;
+            }
+            let conv = key32(&conv)?;
+            if let Some(peer) = self.peer_of_conv(&conv)? {
+                events.push(Event::FileReady { contact_hex: hex::encode(peer), message_id: id });
+            }
+        }
+        if events.is_empty() {
+            return Err(Error::Invalid("no message points at that blob"));
+        }
+        self.put_blob(&sha, data, now_ms)?;
+        Ok(events)
+    }
+
+    fn put_blob(&self, sha: &str, data: &[u8], now_ms: i64) -> Result<()> {
+        self.store.db.execute(
+            "INSERT OR IGNORE INTO blobs (sha256, data, stored_ms) VALUES (?1, ?2, ?3)",
+            params![sha, data, now_ms],
+        )?;
+        Ok(())
+    }
+
+    /// An encrypted blob held on this device.
+    pub fn blob(&self, sha256_hex: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .store
+            .db
+            .query_row(
+                "SELECT data FROM blobs WHERE sha256 = ?1",
+                params![sha256_hex.to_ascii_lowercase()],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    fn has_blob(&self, sha256_hex: &str) -> bool {
+        self.store
+            .db
+            .query_row(
+                "SELECT 1 FROM blobs WHERE sha256 = ?1",
+                params![sha256_hex.to_ascii_lowercase()],
+                |_| Ok(()),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
+    /// The single-blob file a stored message points at (multi-part files are skipped).
+    fn blob_ref_of(&self, env_id: &str) -> Result<Option<String>> {
+        let body: Option<String> = self
+            .store
+            .db
+            .query_row("SELECT body FROM messages WHERE env_id = ?1 AND deleted = 0", params![env_id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(body
+            .map(|b| Body::parse(&b))
+            .and_then(|b| {
+                if b.parts.as_ref().is_some_and(|p| !p.is_empty()) {
+                    return None;
+                }
+                b.blob.map(|r| r.sha256_hex.to_ascii_lowercase())
+            })
+            .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit())))
     }
 
     // -----------------------------------------------------------------------------------------
@@ -947,4 +1165,16 @@ fn random_i64() -> i64 {
     use rand_core::{OsRng, RngCore};
     // Positive, so ids read the same in every language.
     (OsRng.next_u64() >> 1) as i64
+}
+
+/// A file name safe to show and to save under: no folders, no control characters, at most 255
+/// bytes.
+pub fn clean_file_name(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let mut out: String = base.chars().filter(|c| !c.is_control()).collect();
+    while out.len() > 255 {
+        out.pop();
+    }
+    let out = out.trim().trim_start_matches('.').to_string();
+    if out.is_empty() { "file".into() } else { out }
 }
