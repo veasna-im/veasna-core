@@ -50,7 +50,7 @@ and across the internet through a public veasna-relay.
 
 - [ ] §8 device linking (finalise the spec, then the code and its vectors)
 - [ ] §7 own-device sync, for contacts and history
-- [ ] §9 relay mailbox: passes, register, put, fetch
+- [x] §9 relay mailbox: passes, register, put, fetch (relays from the signed relay list still to wire; for now `--mailbox`)
 - [ ] Read receipts (delivery reports are sent since M2)
 
 **Done when** a message sent while Bob's laptop is off arrives when it starts, and a newly linked

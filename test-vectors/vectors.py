@@ -282,6 +282,14 @@ def main():
             "v1_hex": card_v1("Alice", [a_cert], [(ed_pub(a_sign), "https://relay.example.org/", ["203.0.113.7:4242"])], a_sign, T0).hex(),
             "v2_hex": card_v2("Alice", a_cert, a_sign, T0 // 1000, "https://relay.example.org/", [(bytes([203, 0, 113, 7]), 4242)]).hex(),
         },
+        "mailbox": {
+            "input": "alice root seed (a_root) gives bob (root seed b_root) a pass; envelope id 0x5a x 32; relay endpoint id 0x7e x 32, challenge 0xc3 x 32, signed by alice's device",
+            "pass_seed": hkdf(b"imcloud-contact-pass-v1", a_root, ed_pub(b_root)).hex(),
+            "pass_pub": ed_pub(hkdf(b"imcloud-contact-pass-v1", a_root, ed_pub(b_root))).hex(),
+            "pass_sig": ed_sign(hkdf(b"imcloud-contact-pass-v1", a_root, ed_pub(b_root)), b"imcloud-mailbox-pass-v1\0" + bytes([0x5a]) * 32).hex(),
+            "register_sig": ed_sign(a_sign, b"imcloud-relay-register-v1\0" + bytes([0x7e]) * 32 + bytes([0xc3]) * 32).hex(),
+            "hello_v2_frame": (lambda b: (len(b).to_bytes(4, "big") + b).hex())(json.dumps({"t": "hello", "v": 2}, separators=(",", ":")).encode()),
+        },
         "frames": {
             "input": "compact JSON; the blob frame carries the empty-file blob above",
             "blobs_done": json_frame({"t": "blobs_done"}).hex(),

@@ -47,6 +47,10 @@ enum Cmd {
         /// Don't send or listen for LAN beacons.
         #[arg(long)]
         no_beacon: bool,
+        /// Keep offline mail on this relay: `URL#ENDPOINT_ID` (the relay's endpoint id, from
+        /// `GET /imcloud/v1/caps` or `/veasna/v1/caps`). Repeat for a second one.
+        #[arg(long = "mailbox")]
+        mailboxes: Vec<String>,
     },
 }
 
@@ -127,7 +131,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             let core = Core::load(store(&cli.data, false)?).map_err(|e| e.to_string())?;
             println!("{}", core.phrase().as_str());
         }
-        Cmd::Run { relays, port, no_beacon } => {
+        Cmd::Run { relays, port, no_beacon, mailboxes } => {
             let core = Core::load(store(&cli.data, false)?).map_err(|e| e.to_string())?;
             let relays = relays
                 .iter()
@@ -138,6 +142,17 @@ async fn run(cli: Cli) -> Result<(), String> {
                 bind: Some(([0, 0, 0, 0], port).into()),
                 app: format!("veasna-cli {}", env!("CARGO_PKG_VERSION")),
                 beacon: !no_beacon,
+                mailboxes: mailboxes
+                    .iter()
+                    .map(|m| {
+                        let (url, id) =
+                            m.split_once('#').ok_or(format!("mailbox {m}: use URL#ENDPOINT_ID"))?;
+                        Ok(veasna_proto::mailbox::MailboxAddr {
+                            relay_url: url.to_string(),
+                            endpoint_id_hex: id.to_ascii_lowercase(),
+                        })
+                    })
+                    .collect::<Result<Vec<_>, String>>()?,
                 device_name: "Veasna Lite (command line)".into(),
             };
             let node = Node::start(core, cfg).await.map_err(|e| e.to_string())?;

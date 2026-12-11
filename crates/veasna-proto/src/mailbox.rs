@@ -1,0 +1,265 @@
+//! Offline mail on a relay: contact passes, the registration signature, the `mailbox_helper`
+//! note and the relay's mailbox frames. PROTOCOL §9; the frames are veasna-relay's PROTOCOL.md,
+//! "Version 2".
+//!
+//! Nothing here touches the network: `veasna-core` carries these frames on an iroh stream with the
+//! ALPN [`RELAY_ALPN`].
+
+use crate::error::{Error, Result};
+use crate::identity::{DeviceKeys, PublicKey, RootKey};
+use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
+use hkdf::Hkdf;
+use serde::{Deserialize, Serialize};
+use sha2::Sha256;
+use zeroize::Zeroizing;
+
+/// ALPN of the relay's own endpoint.
+pub const RELAY_ALPN: &[u8] = b"imcloud/relay/1";
+/// The relay protocol version that adds the mailbox.
+pub const MAILBOX_VERSION: u32 = 2;
+/// Largest frame once version 2 is agreed; 16 KiB before.
+pub const MAX_FRAME: usize = 1024 * 1024;
+pub const MAX_FRAME_V1: usize = 16 * 1024;
+/// Most envelopes Lite puts in one `put` (relays take up to 64).
+pub const MAX_PUT: usize = 16;
+/// Largest envelope a relay keeps.
+pub const MAX_MAIL_ENVELOPE: usize = 256 * 1024;
+/// Longest `wait`.
+pub const MAX_WAIT_MS: u64 = 25_000;
+/// Most relay mailboxes a device registers on and tells its contacts about.
+pub const MAX_MAILBOXES: usize = 2;
+
+/// HKDF salt of a pass seed.
+pub const PASS_SALT: &[u8] = b"imcloud-contact-pass-v1";
+/// Signature domain of a pass over an envelope id.
+pub const PASS_SIG_DOMAIN: &[u8] = b"imcloud-mailbox-pass-v1\0";
+/// Signature domain of a registration.
+pub const REGISTER_DOMAIN: &[u8] = b"imcloud-relay-register-v1\0";
+
+/// The pass seed an account gives one contact (§9.1): HKDF-SHA256 with salt [`PASS_SALT`], the
+/// account's root seed as key material and the contact's root key as info. Every device that holds
+/// the root seed derives the same pass, so nothing needs syncing.
+pub fn pass_seed(root: &RootKey, contact_root: &PublicKey) -> Zeroizing<[u8; 32]> {
+    let seed = root.seed();
+    let hk = Hkdf::<Sha256>::new(Some(PASS_SALT), &seed[..]);
+    let mut out = Zeroizing::new([0u8; 32]);
+    // 32 bytes is always a valid HKDF-SHA256 output length.
+    let _ = hk.expand(contact_root, &mut out[..]);
+    out
+}
+
+/// The public half of a pass, which the owner registers on its relays.
+pub fn pass_public(seed: &[u8; 32]) -> PublicKey {
+    SigningKey::from_bytes(seed).verifying_key().to_bytes()
+}
+
+fn pass_msg(env_id: &[u8; 32]) -> Vec<u8> {
+    let mut m = PASS_SIG_DOMAIN.to_vec();
+    m.extend_from_slice(env_id);
+    m
+}
+
+/// A sender's signature with the recipient's pass over an envelope id.
+pub fn pass_sign(seed: &[u8; 32], env_id: &[u8; 32]) -> [u8; 64] {
+    SigningKey::from_bytes(seed).sign(&pass_msg(env_id)).to_bytes()
+}
+
+/// Checks a pass signature (what a relay does).
+pub fn pass_verify(pass_pub: &PublicKey, env_id: &[u8; 32], sig: &[u8; 64]) -> bool {
+    VerifyingKey::from_bytes(pass_pub)
+        .is_ok_and(|k| k.verify_strict(&pass_msg(env_id), &ed25519_dalek::Signature::from_bytes(sig)).is_ok())
+}
+
+/// The device's signature that registers its mailbox on one relay, for one session (§9.2).
+pub fn register_sig(dev: &DeviceKeys, relay_id: &PublicKey, challenge: &[u8; 32]) -> [u8; 64] {
+    let mut m = REGISTER_DOMAIN.to_vec();
+    m.extend_from_slice(relay_id);
+    m.extend_from_slice(challenge);
+    dev.signing_key().sign(&m).to_bytes()
+}
+
+/// One frame: a 4-byte big-endian length, then that many bytes of JSON.
+pub fn encode_frame(f: &Frame) -> Result<Vec<u8>> {
+    let body = serde_json::to_vec(f).map_err(|_| Error::Malformed("mailbox frame"))?;
+    if body.len() > MAX_FRAME {
+        return Err(Error::TooLarge);
+    }
+    let mut out = (body.len() as u32).to_be_bytes().to_vec();
+    out.extend_from_slice(&body);
+    Ok(out)
+}
+
+/// Checks a frame header against the limit of the agreed version, before reading the body.
+pub fn frame_len(header: [u8; 4], v2: bool) -> Result<usize> {
+    let len = u32::from_be_bytes(header) as usize;
+    if len > if v2 { MAX_FRAME } else { MAX_FRAME_V1 } {
+        return Err(Error::TooLarge);
+    }
+    Ok(len)
+}
+
+/// Reads a frame body. A `t` this version doesn't know reads as [`Frame::Unknown`].
+pub fn decode_frame(body: &[u8]) -> Result<Frame> {
+    let v: serde_json::Value = serde_json::from_slice(body).map_err(|_| Error::Malformed("mailbox frame"))?;
+    Ok(serde_json::from_value(v).unwrap_or(Frame::Unknown))
+}
+
+/// A pass signature riding with one envelope of a `put`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PutPass {
+    /// The envelope's id.
+    pub id: String,
+    pub pass_pub_hex: String,
+    pub sig_hex: String,
+}
+
+/// What became of one envelope of a `put`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PutItem {
+    pub id: String,
+    pub ok: bool,
+    #[serde(default)]
+    pub reason: String,
+}
+
+impl PutItem {
+    /// Taken, or already there (`duplicate`): both mean delivered (§9.4).
+    pub fn delivered(&self) -> bool {
+        self.ok || self.reason == "duplicate"
+    }
+}
+
+/// One piece of mail handed to its owner.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MailItem {
+    pub seq: u64,
+    /// The envelope, as the sender put it. Opened like any other (§4.4).
+    pub envelope: serde_json::Value,
+}
+
+/// The relay's frames (veasna-relay PROTOCOL.md, versions 1 and 2). Unknown fields are ignored.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum Frame {
+    Hello {
+        v: u32,
+    },
+    Welcome {
+        v: u32,
+        #[serde(default)]
+        features: Vec<String>,
+        /// 32 bytes, hex: what a `register` signs (version 2 only).
+        #[serde(default)]
+        challenge: String,
+    },
+    Register {
+        cert: String,
+        sig: String,
+        /// Public halves of the passes this mailbox takes mail under, hex.
+        passes: Vec<String>,
+    },
+    Registered {
+        mailbox: String,
+        #[serde(default)]
+        expires_after_ms: i64,
+    },
+    Put {
+        envelopes: Vec<serde_json::Value>,
+        passes: Vec<PutPass>,
+    },
+    PutResult {
+        #[serde(default)]
+        items: Vec<PutItem>,
+    },
+    Fetch {
+        mailbox: String,
+        since_seq: u64,
+        ack: Vec<String>,
+    },
+    Wait {
+        mailbox: String,
+        since_seq: u64,
+        wait_ms: u64,
+    },
+    Mail {
+        #[serde(default)]
+        mailbox: String,
+        #[serde(default)]
+        items: Vec<MailItem>,
+        #[serde(default)]
+        next_seq: u64,
+    },
+    Ping {
+        n: u64,
+    },
+    Pong {
+        n: u64,
+    },
+    Error {
+        #[serde(default)]
+        code: String,
+        #[serde(default)]
+        message: String,
+    },
+    /// A frame this version doesn't know (another feature of the relay). Never sent.
+    #[serde(skip_serializing)]
+    Unknown,
+}
+
+/// One relay mailbox: where to put mail for its owner (§9.3).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct MailboxAddr {
+    pub relay_url: String,
+    pub endpoint_id_hex: String,
+}
+
+/// The `mailbox_helper` note (§9.3): where my offline mail waits, and (in this contact's copy only)
+/// the pass that lets them leave it. The empty helper fields are used by other apps.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailboxHelper {
+    #[serde(default)]
+    pub agent_pub_hex: String,
+    #[serde(default)]
+    pub node_id_hex: String,
+    #[serde(default)]
+    pub relay_url: String,
+    #[serde(default)]
+    pub updated_ms: i64,
+    #[serde(default)]
+    pub relay_mailboxes: Vec<MailboxAddr>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pass_hex: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_round_trip_and_unknown_frames_are_kept_apart() {
+        let f = Frame::Put {
+            envelopes: vec![serde_json::json!({"id": "00", "mailbox_tag": "11"})],
+            passes: vec![PutPass { id: "00".into(), pass_pub_hex: "aa".into(), sig_hex: "bb".into() }],
+        };
+        let bytes = encode_frame(&f).expect("encode");
+        let len = frame_len(bytes[..4].try_into().expect("4"), true).expect("len");
+        assert_eq!(len, bytes.len() - 4);
+        assert_eq!(decode_frame(&bytes[4..]).expect("decode"), f);
+        assert_eq!(decode_frame(br#"{"t":"intro_ticket","x":1}"#).expect("decode"), Frame::Unknown);
+        assert!(decode_frame(b"[1]").is_ok());
+        assert!(frame_len((MAX_FRAME_V1 as u32 + 1).to_be_bytes(), false).is_err());
+        let w =
+            decode_frame(br#"{"t":"welcome","v":2,"features":["mailbox"],"challenge":"ab","ping_secs":25}"#);
+        assert!(matches!(w, Ok(Frame::Welcome { v: 2, .. })));
+    }
+
+    #[test]
+    fn a_pass_signs_envelope_ids_for_one_contact() {
+        let root = RootKey::from_seed(&[1; 32]);
+        let seed = pass_seed(&root, &[2; 32]);
+        assert_ne!(*seed, *pass_seed(&root, &[3; 32]));
+        let sig = pass_sign(&seed, &[9; 32]);
+        assert!(pass_verify(&pass_public(&seed), &[9; 32], &sig));
+        assert!(!pass_verify(&pass_public(&seed), &[8; 32], &sig));
+    }
+}

@@ -259,3 +259,56 @@ fn an_empty_file_is_one_empty_chunk() {
     assert!(b.file_bytes(m.id).expect("open").is_empty());
     assert_eq!(m.file.expect("f").mime_type, "application/octet-stream");
 }
+
+#[test]
+fn approved_contacts_learn_each_others_mailbox_and_pass() {
+    // PROTOCOL §9.1–9.4, carried by hand.
+    use veasna_proto::mailbox::{MailboxAddr, pass_public};
+    let addr = |n: u8| MailboxAddr {
+        relay_url: format!("https://relay{n}.example.org/"),
+        endpoint_id_hex: hex::encode([n; 32]),
+    };
+    let (mut a, mut b) = (core("Alice"), core("Bob"));
+    a.set_own_mailboxes(&[addr(1)], T0).expect("a");
+    b.set_own_mailboxes(&[addr(2), addr(3), addr(4)], T0).expect("b");
+    assert_eq!(b.own_mailboxes().expect("m").len(), 2, "at most 2");
+    assert!(a.own_passes().expect("p").is_empty(), "no contacts, no passes");
+    a.add_contact(&b.card_link("", &[], T0).expect("l"), "", T0).expect("add");
+    carry(&mut a, &mut b, T0 + 1);
+    assert!(a.contact_mailboxes(&b.root()).expect("q").is_none(), "nothing before approval");
+    b.accept_contact(&a.root(), T0 + 2).expect("accept");
+    carry(&mut b, &mut a, T0 + 3);
+    carry(&mut a, &mut b, T0 + 4);
+
+    let (list, seed) = a.contact_mailboxes(&b.root()).expect("q").expect("Bob's mailboxes");
+    assert_eq!(list, vec![addr(2), addr(3)]);
+    assert_eq!(
+        b.own_passes().expect("p"),
+        vec![hex::encode(pass_public(&seed))],
+        "Bob registers the pass he gave"
+    );
+    assert!(b.contact_mailboxes(&a.root()).expect("q").is_some());
+
+    // A direct push fails once: the message goes to Bob's mailbox, and stops waiting for his device.
+    a.send_text(&b.root(), "offline", None, T0 + 5).expect("send");
+    assert!(a.due_for_mailbox(T0 + 6).expect("d").is_empty(), "not before a direct try");
+    let o = a.due(T0 + 6).expect("due").remove(0);
+    let ids: Vec<String> = o.envelopes.iter().map(|e| e.id.clone()).collect();
+    a.retry_later(&o.device_sign_pub, &ids, T0 + 6).expect("retry");
+    let mail = a.due_for_mailbox(T0 + 7).expect("d");
+    assert_eq!((mail.len(), mail[0].envelopes.len()), (1, 1));
+    // Bob opens it as if fetched, and reports it delivered.
+    let env = mail[0].envelopes[0].clone();
+    a.mailboxed(&b.root(), &ids).expect("mailboxed");
+    assert!(a.due(T0 + 3_600_000).expect("due").is_empty());
+    assert!(matches!(b.receive(&env, T0 + 8).expect("rx"), Event::MessageAdded { .. }));
+    b.report_delivered(&a.root(), &[(env.id.clone(), env.random_id)], "relay mailbox", "test", T0 + 9)
+        .expect("r");
+    carry(&mut b, &mut a, T0 + 10);
+    assert!(a.messages(&b.root(), 1).expect("m")[0].delivered, "delivered tick from the report");
+
+    // A new list is told again.
+    a.set_own_mailboxes(&[addr(5)], T0 + 20).expect("a");
+    carry(&mut a, &mut b, T0 + 21);
+    assert_eq!(b.contact_mailboxes(&a.root()).expect("q").expect("m").0, vec![addr(5)]);
+}
