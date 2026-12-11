@@ -1,0 +1,27 @@
+[package]
+name = "veasna-cli"
+description = "Command-line Veasna Messenger Lite client, for tests and scripting"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "veasna-cli"
+path = "src/main.rs"
+
+[dependencies]
+veasna-core.workspace = true
+veasna-proto.workspace = true
+clap.workspace = true
+tokio.workspace = true
+iroh.workspace = true
+hex.workspace = true
+rand_core.workspace = true
+zeroize.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

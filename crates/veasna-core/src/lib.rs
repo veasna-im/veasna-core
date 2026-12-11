@@ -1,0 +1,907 @@
+//! `veasna-core`: the Veasna Messenger Lite engine.
+//!
+//! [`Core`] holds one account: its keys, contacts, messages and outbox, in an encrypted store.
+//! It is transport-agnostic: [`Core::receive`] takes envelopes from any route, and
+//! [`Core::due`] hands out what is waiting for each device. The `net` module (next milestone)
+//! carries them over iroh; tests carry them by hand.
+//!
+//! Time is always passed in (`now_ms`), so the engine is deterministic under test.
+
+mod error;
+pub mod net;
+mod store;
+
+pub use error::{Error, Result};
+pub use store::Store;
+
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::net::SocketAddr;
+use veasna_proto::body::{Body, ContactAccept, ContactRequest};
+use veasna_proto::envelope::{self, Envelope, Kind, Seal};
+use veasna_proto::identity::{
+    DAY_MS, DeviceCert, DeviceKeys, PublicKey, Revocation, RootKey, dm_conv_uid, mailbox_tag, phrase_to_seed,
+};
+use veasna_proto::{card, identity};
+use zeroize::Zeroizing;
+
+/// Longest contact request note, in characters (PROTOCOL §3.3).
+pub const MAX_REQUEST_NOTE: usize = 200;
+/// How long an outgoing envelope is retried (ARCHITECTURE.md §5).
+pub const OUTBOX_TTL_MS: i64 = 30 * DAY_MS;
+
+/// Where a contact stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContactState {
+    /// We sent a request and wait for their accept.
+    RequestedOut,
+    /// They sent a request and wait for ours.
+    RequestedIn,
+    /// Both sides agreed: messages flow.
+    Approved,
+    /// Nothing from them is accepted.
+    Blocked,
+}
+
+impl ContactState {
+    fn as_str(self) -> &'static str {
+        match self {
+            ContactState::RequestedOut => "requested_out",
+            ContactState::RequestedIn => "requested_in",
+            ContactState::Approved => "approved",
+            ContactState::Blocked => "blocked",
+        }
+    }
+    fn parse(s: &str) -> Self {
+        match s {
+            "requested_out" => ContactState::RequestedOut,
+            "requested_in" => ContactState::RequestedIn,
+            "approved" => ContactState::Approved,
+            _ => ContactState::Blocked,
+        }
+    }
+}
+
+/// A contact as the UI shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Contact {
+    pub root_hex: String,
+    pub name: String,
+    pub state: ContactState,
+    /// The note of their pending request, if any.
+    pub note: String,
+    pub fingerprint: String,
+    pub safety_number: String,
+}
+
+/// A chat message as the UI shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Message {
+    pub id: i64,
+    pub env_id: String,
+    pub random_id: i64,
+    pub outgoing: bool,
+    pub hlc_ms: i64,
+    pub text: String,
+    pub reply_to_id: Option<i64>,
+    pub edited: bool,
+    pub deleted: bool,
+    /// Reached at least one of the other side's devices.
+    pub delivered: bool,
+    /// `(emoji, sender root hex)`.
+    pub reactions: Vec<(String, String)>,
+}
+
+/// What an incoming envelope changed, for the UI.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// Already had it (another route got it here first).
+    Duplicate,
+    /// A note this version does not act on, or a no-op.
+    Ignored,
+    ContactRequest {
+        root_hex: String,
+        name: String,
+        note: String,
+    },
+    ContactAccepted {
+        root_hex: String,
+    },
+    MessageAdded {
+        contact_hex: String,
+        message_id: i64,
+    },
+    MessageUpdated {
+        contact_hex: String,
+        env_id: String,
+    },
+}
+
+/// Envelopes waiting for one device.
+#[derive(Clone, Debug)]
+pub struct Outgoing {
+    pub device_sign_pub: PublicKey,
+    pub root: PublicKey,
+    pub envelopes: Vec<Envelope>,
+}
+
+/// One account on one device.
+pub struct Core {
+    store: Store,
+    root: RootKey,
+    dev: DeviceKeys,
+    cert: DeviceCert,
+    name: String,
+}
+
+fn key32(v: &[u8]) -> Result<[u8; 32]> {
+    v.try_into().map_err(|_| Error::Invalid("stored key length"))
+}
+
+impl Core {
+    // -----------------------------------------------------------------------------------------
+    // Account
+
+    /// Creates a new account with a new root key and this device's keys.
+    pub fn create(store: Store, name: &str, now_ms: i64) -> Result<Self> {
+        Self::init(store, RootKey::generate(), name, now_ms)
+    }
+
+    /// Restores an account from its 24 words. This device gets new device keys and a new
+    /// certificate; the root (who you are) is the same.
+    pub fn restore(store: Store, phrase: &str, name: &str, now_ms: i64) -> Result<Self> {
+        let seed = phrase_to_seed(phrase)?;
+        Self::init(store, RootKey::from_seed(&seed), name, now_ms)
+    }
+
+    fn init(store: Store, root: RootKey, name: &str, now_ms: i64) -> Result<Self> {
+        if store.meta("root_seed")?.is_some() {
+            return Err(Error::AccountExists);
+        }
+        if name.len() > card::MAX_NAME {
+            return Err(Error::Invalid("name is longer than 64 bytes"));
+        }
+        let dev = DeviceKeys::generate();
+        let cert =
+            DeviceCert::issue(&root, dev.sign_public(), dev.enc_public(), 1, now_ms, now_ms + 365 * DAY_MS);
+        let tx = store.db.unchecked_transaction()?;
+        store.set_meta("root_seed", root.seed().as_ref())?;
+        store.set_meta("sign_seed", dev.sign_seed().as_ref())?;
+        store.set_meta("enc_secret", dev.enc_secret().as_ref())?;
+        store.set_meta("cert", &cert.to_bytes())?;
+        store.set_meta("name", name.as_bytes())?;
+        tx.commit()?;
+        let core = Self { store, root, dev, cert, name: name.into() };
+        core.store_cert(&core.cert)?;
+        Ok(core)
+    }
+
+    /// Opens the account kept in `store`.
+    pub fn load(store: Store) -> Result<Self> {
+        let get = |k: &str| store.meta(k)?.ok_or(Error::NoAccount);
+        let root = RootKey::from_seed(&key32(&Zeroizing::new(get("root_seed")?))?);
+        let dev = DeviceKeys::from_secrets(
+            &key32(&Zeroizing::new(get("sign_seed")?))?,
+            &key32(&Zeroizing::new(get("enc_secret")?))?,
+        );
+        let cert = DeviceCert::parse(&get("cert")?)?;
+        let name = String::from_utf8(get("name")?).unwrap_or_default();
+        Ok(Self { store, root, dev, cert, name })
+    }
+
+    /// The account's 24 words. Show them only when the user asks to back up.
+    pub fn phrase(&self) -> Zeroizing<String> {
+        self.root.phrase()
+    }
+
+    /// Who this account is.
+    pub fn root(&self) -> PublicKey {
+        self.root.public()
+    }
+
+    /// This device's certificate.
+    pub fn cert(&self) -> &DeviceCert {
+        &self.cert
+    }
+
+    /// This device's signing seed: the iroh endpoint secret key (PROTOCOL §6.1).
+    pub fn endpoint_secret(&self) -> Zeroizing<[u8; 32]> {
+        self.dev.sign_seed()
+    }
+
+    /// The display name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The identity fingerprint people compare.
+    pub fn fingerprint(&self) -> String {
+        identity::identity_fingerprint(&self.root())
+    }
+
+    /// A compact (v2) contact link for this device, with an optional home relay and public
+    /// addresses (private ones are left out, PROTOCOL §7.3).
+    pub fn card_link(&self, relay: &str, addrs: &[SocketAddr], now_ms: i64) -> Result<String> {
+        let raw = card::build_v2(&self.name, &self.cert, &self.dev, relay, addrs, now_ms / 1000)?;
+        Ok(card::to_link(&raw))
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Devices and certificates
+
+    fn revocations(&self, root: &PublicKey) -> Result<Vec<Revocation>> {
+        let mut st = self.store.db.prepare("SELECT raw FROM revocations WHERE root = ?1")?;
+        let rows = st.query_map(params![&root[..]], |r| r.get::<_, Vec<u8>>(0))?;
+        Ok(rows.filter_map(|r| r.ok()).filter_map(|raw| Revocation::verify(&raw).ok()).collect())
+    }
+
+    /// Keeps a verified certificate; a higher `seq` for the same device replaces a lower one.
+    fn store_cert(&self, c: &DeviceCert) -> Result<()> {
+        self.store.db.execute(
+            "INSERT INTO devices (device_sign, root, cert, seq) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(device_sign) DO UPDATE SET cert = ?3, seq = ?4 WHERE ?4 > devices.seq AND devices.root = ?2",
+            params![&c.device_sign_pub[..], &c.user_root_pub[..], &c.to_bytes()[..], c.seq as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Verifies certificates sent by `root` (in a card, request or hello) and keeps the valid ones.
+    pub fn import_certs(&self, root: &PublicKey, certs_hex: &[String], now_ms: i64) -> Result<usize> {
+        let revs = self.revocations(root)?;
+        let mut n = 0;
+        for h in certs_hex {
+            if let Ok(c) = DeviceCert::verify_hex(h, now_ms, &revs)
+                && &c.user_root_pub == root
+            {
+                self.store_cert(&c)?;
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+
+    /// The valid devices of an account, as known to us.
+    pub fn devices_of(&self, root: &PublicKey, now_ms: i64) -> Result<Vec<DeviceCert>> {
+        let revs = self.revocations(root)?;
+        let mut st = self.store.db.prepare("SELECT cert FROM devices WHERE root = ?1")?;
+        let rows = st.query_map(params![&root[..]], |r| r.get::<_, Vec<u8>>(0))?;
+        Ok(rows
+            .filter_map(|r| r.ok())
+            .filter_map(|raw| DeviceCert::verify(&raw, now_ms, &revs).ok())
+            .collect())
+    }
+
+    /// The certificate of a device we know, if it is valid now.
+    pub fn known_device(&self, device_sign: &PublicKey, now_ms: i64) -> Result<Option<DeviceCert>> {
+        let raw: Option<Vec<u8>> = self
+            .store
+            .db
+            .query_row("SELECT cert FROM devices WHERE device_sign = ?1", params![&device_sign[..]], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        let Some(raw) = raw else { return Ok(None) };
+        let c = DeviceCert::parse(&raw)?;
+        Ok(DeviceCert::verify(&raw, now_ms, &self.revocations(&c.user_root_pub)?).ok())
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Contacts
+
+    fn contact_state(&self, root: &PublicKey) -> Result<Option<ContactState>> {
+        Ok(self
+            .store
+            .db
+            .query_row("SELECT state FROM contacts WHERE root = ?1", params![&root[..]], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()?
+            .map(|s| ContactState::parse(&s)))
+    }
+
+    fn upsert_contact(
+        &self,
+        root: &PublicKey,
+        name: Option<&str>,
+        state: ContactState,
+        note: &str,
+        now_ms: i64,
+    ) -> Result<()> {
+        let conv = dm_conv_uid(&self.root(), root);
+        self.store.db.execute(
+            "INSERT INTO contacts (root, conv, name, state, note, updated_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(root) DO UPDATE SET name = CASE WHEN ?3 = '' THEN name ELSE ?3 END,
+                 state = ?4, note = ?5, updated_ms = ?6",
+            params![&root[..], &conv[..], name.unwrap_or(""), state.as_str(), note, now_ms],
+        )?;
+        Ok(())
+    }
+
+    /// Every contact, requests included.
+    pub fn contacts(&self) -> Result<Vec<Contact>> {
+        let me = self.root();
+        let mut st =
+            self.store.db.prepare("SELECT root, name, state, note FROM contacts ORDER BY updated_ms DESC")?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, Vec<u8>>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (root, name, state, note) = row?;
+            let root = key32(&root)?;
+            out.push(Contact {
+                root_hex: hex::encode(root),
+                name,
+                state: ContactState::parse(&state),
+                note,
+                fingerprint: identity::identity_fingerprint(&root),
+                safety_number: identity::safety_number(&me, &root),
+            });
+        }
+        Ok(out)
+    }
+
+    /// Adds someone from their contact link and sends them a contact request (PROTOCOL §3.3).
+    /// Returns their root.
+    pub fn add_contact(&mut self, link: &str, note: &str, now_ms: i64) -> Result<PublicKey> {
+        if note.chars().count() > MAX_REQUEST_NOTE {
+            return Err(Error::Invalid("note is longer than 200 characters"));
+        }
+        let c = card::parse_link(link, now_ms)?;
+        if c.root_pub == self.root() {
+            return Err(Error::Invalid("that is your own card"));
+        }
+        for cert in &c.certs {
+            self.store_cert(cert)?;
+        }
+        let hints = serde_json::to_string(
+            &c.hints
+                .iter()
+                .map(|h| {
+                    (
+                        hex::encode(h.device_sign_pub),
+                        &h.relay,
+                        h.addrs.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+                    )
+                })
+                .collect::<Vec<_>>(),
+        )
+        .unwrap_or_default();
+        match self.contact_state(&c.root_pub)? {
+            Some(ContactState::Blocked) => return Err(Error::Blocked),
+            Some(ContactState::Approved) => return Ok(c.root_pub),
+            // They asked first: adding them back is the accept.
+            Some(ContactState::RequestedIn) => {
+                self.accept_contact(&c.root_pub, now_ms)?;
+                return Ok(c.root_pub);
+            }
+            _ => {}
+        }
+        self.upsert_contact(&c.root_pub, Some(&c.name), ContactState::RequestedOut, "", now_ms)?;
+        self.store
+            .db
+            .execute("UPDATE contacts SET hints = ?2 WHERE root = ?1", params![&c.root_pub[..], hints])?;
+        let body = Body::note(|b| {
+            b.contact_request = Some(ContactRequest {
+                note: note.into(),
+                certs_hex: vec![hex::encode(self.cert.to_bytes())],
+            });
+            b.sender_name = Some(self.name.clone()).filter(|n| !n.is_empty());
+        });
+        self.send(&c.root_pub, Kind::Edit, &body, false, now_ms)?;
+        Ok(c.root_pub)
+    }
+
+    /// Accepts a pending contact request.
+    pub fn accept_contact(&mut self, root: &PublicKey, now_ms: i64) -> Result<()> {
+        if self.contact_state(root)? != Some(ContactState::RequestedIn) {
+            return Err(Error::NotAContact);
+        }
+        self.upsert_contact(root, None, ContactState::Approved, "", now_ms)?;
+        let body = Body::note(|b| {
+            b.contact_accept = Some(ContactAccept { certs_hex: vec![hex::encode(self.cert.to_bytes())] })
+        });
+        self.send(root, Kind::Edit, &body, false, now_ms)?;
+        Ok(())
+    }
+
+    /// Blocks someone: nothing from them is accepted, and nothing waits for them any more.
+    pub fn block(&mut self, root: &PublicKey, now_ms: i64) -> Result<()> {
+        self.upsert_contact(root, None, ContactState::Blocked, "", now_ms)?;
+        self.store.db.execute("DELETE FROM outbox WHERE root = ?1", params![&root[..]])?;
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Sending
+
+    fn next_hlc(&self, now_ms: i64) -> Result<i64> {
+        let last =
+            self.store.meta("hlc")?.and_then(|v| v.try_into().ok()).map(i64::from_be_bytes).unwrap_or(0);
+        let hlc = now_ms.max(last + 1);
+        self.store.set_meta("hlc", &hlc.to_be_bytes())?;
+        Ok(hlc)
+    }
+
+    /// Seals `body` to every valid device of `to` and every other device of ours, keeps it, and
+    /// queues it for each of those devices.
+    fn send(
+        &mut self,
+        to: &PublicKey,
+        kind: Kind,
+        body: &Body,
+        chat_item: bool,
+        now_ms: i64,
+    ) -> Result<Envelope> {
+        let me = self.root();
+        let theirs = self.devices_of(to, now_ms)?;
+        let mine: Vec<DeviceCert> = self
+            .devices_of(&me, now_ms)?
+            .into_iter()
+            .filter(|c| c.device_sign_pub != self.cert.device_sign_pub)
+            .collect();
+        if theirs.is_empty() {
+            return Err(Error::NotAContact);
+        }
+        let mut enc: Vec<PublicKey> = theirs.iter().map(|c| c.device_enc_pub).collect();
+        enc.extend(mine.iter().map(|c| c.device_enc_pub));
+        enc.push(self.cert.device_enc_pub);
+        let hlc = self.next_hlc(now_ms)?;
+        let body_json = body.to_json();
+        let conv = dm_conv_uid(&me, to);
+        let env = envelope::seal(&Seal {
+            kind,
+            conv_uid: conv,
+            mailbox_tag: mailbox_tag(to),
+            hlc_ms: hlc,
+            random_id: random_i64(),
+            expires_at_ms: hlc + envelope::DEFAULT_TTL_MS,
+            body_json: &body_json,
+            sender: &self.dev,
+            sender_cert: &self.cert,
+            recipients: &enc,
+        })?;
+        let tx = self.store.db.unchecked_transaction()?;
+        tx.execute(
+            "INSERT OR IGNORE INTO envelopes (env_id, conv, hlc_ms, json) VALUES (?1, ?2, ?3, ?4)",
+            params![env.id, &conv[..], hlc, env.to_json()],
+        )?;
+        for c in theirs.iter().chain(mine.iter()) {
+            tx.execute(
+                "INSERT OR IGNORE INTO outbox (env_id, device_sign, root, expires_at_ms) VALUES (?1, ?2, ?3, ?4)",
+                params![env.id, &c.device_sign_pub[..], &c.user_root_pub[..], now_ms + OUTBOX_TTL_MS],
+            )?;
+        }
+        tx.commit()?;
+        if chat_item {
+            self.apply(&me, &conv, &env, body, true)?;
+        }
+        Ok(env)
+    }
+
+    /// Sends a text message to an approved contact.
+    pub fn send_text(
+        &mut self,
+        to: &PublicKey,
+        text: &str,
+        reply_to_id: Option<i64>,
+        now_ms: i64,
+    ) -> Result<Message> {
+        if text.trim().is_empty() {
+            return Err(Error::Invalid("empty message"));
+        }
+        self.require_approved(to)?;
+        let mut body = Body::text(text, Some(&self.name));
+        body.reply_to_id = reply_to_id;
+        let env = self.send(to, Kind::Message, &body, true, now_ms)?;
+        self.message_by_env(&env.id)?.ok_or(Error::Invalid("message not stored"))
+    }
+
+    /// Edits one of our own messages.
+    pub fn edit_text(&mut self, to: &PublicKey, env_id: &str, text: &str, now_ms: i64) -> Result<()> {
+        self.require_approved(to)?;
+        let body = Body {
+            text: Some(text.into()),
+            edit_target_id: Some(env_id.into()),
+            p2p_only: Some(true),
+            ..Body::default()
+        };
+        self.send(to, Kind::Edit, &body, true, now_ms)?;
+        Ok(())
+    }
+
+    /// Deletes one of our own messages for everyone.
+    pub fn delete_message(&mut self, to: &PublicKey, env_id: &str, now_ms: i64) -> Result<()> {
+        self.require_approved(to)?;
+        let body = Body { delete_target_id: Some(env_id.into()), p2p_only: Some(true), ..Body::default() };
+        self.send(to, Kind::Delete, &body, true, now_ms)?;
+        Ok(())
+    }
+
+    /// Reacts to a message (an empty emoji takes the reaction back).
+    pub fn react(&mut self, to: &PublicKey, env_id: &str, emoji: &str, now_ms: i64) -> Result<()> {
+        self.require_approved(to)?;
+        let body = Body {
+            reaction_target_id: Some(env_id.into()),
+            reaction_emoji: Some(emoji.into()),
+            p2p_only: Some(true),
+            ..Body::default()
+        };
+        self.send(to, Kind::Reaction, &body, true, now_ms)?;
+        Ok(())
+    }
+
+    fn require_approved(&self, root: &PublicKey) -> Result<()> {
+        match self.contact_state(root)? {
+            Some(ContactState::Approved) => Ok(()),
+            Some(ContactState::Blocked) => Err(Error::Blocked),
+            _ => Err(Error::NotAContact),
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Receiving
+
+    /// Takes an envelope from any route: opens it, checks who may write (PROTOCOL §4.4), and
+    /// applies it. Nothing is stored unless every check passes.
+    pub fn receive(&mut self, env: &Envelope, now_ms: i64) -> Result<Event> {
+        let known: Option<i64> = self
+            .store
+            .db
+            .query_row("SELECT 1 FROM envelopes WHERE env_id = ?1", params![env.id], |r| r.get(0))
+            .optional()?;
+        if known.is_some() {
+            return Ok(Event::Duplicate);
+        }
+        // Revocations of the sender's root are checked inside open, once we know the root.
+        let opened = env.open(&self.dev, now_ms, &[])?;
+        let sender = opened.sender_cert.user_root_pub;
+        if !self.revocations(&sender)?.iter().all(|r| !r.revokes(&opened.sender_cert)) {
+            return Err(veasna_proto::Error::Revoked.into());
+        }
+        let me = self.root();
+        let body = Body::parse(&opened.body_json);
+        // Which conversation partner this is about.
+        let peer = if sender == me {
+            self.peer_of_conv(&opened.conv_uid)?.ok_or(Error::NotAllowed)?
+        } else {
+            if opened.conv_uid != dm_conv_uid(&me, &sender) {
+                return Err(Error::NotAllowed);
+            }
+            sender
+        };
+        let state = self.contact_state(&peer)?;
+        if sender != me {
+            match state {
+                Some(ContactState::Blocked) => return Err(Error::Blocked),
+                Some(ContactState::Approved) => {}
+                // A stranger, or a request in either direction: only request / accept notes.
+                _ => {
+                    let request = opened.kind == Kind::Edit
+                        && body.edit_target_id.is_none()
+                        && body.contact_request.is_some();
+                    let accept = opened.kind == Kind::Edit
+                        && body.edit_target_id.is_none()
+                        && body.contact_accept.is_some()
+                        && state == Some(ContactState::RequestedOut);
+                    if !request && !accept {
+                        return Err(Error::NotAllowed);
+                    }
+                }
+            }
+        }
+        self.store_cert(&opened.sender_cert)?;
+        self.store.db.execute(
+            "INSERT OR IGNORE INTO envelopes (env_id, conv, hlc_ms, json) VALUES (?1, ?2, ?3, ?4)",
+            params![env.id, &opened.conv_uid[..], opened.hlc_ms, env.to_json()],
+        )?;
+        let peer_hex = hex::encode(peer);
+        // Notes.
+        if opened.kind == Kind::Edit && body.edit_target_id.is_none() {
+            if let Some(req) = &body.contact_request
+                && sender != me
+            {
+                self.import_certs(&sender, &req.certs_hex, now_ms)?;
+                return match state {
+                    // We asked them too: the two requests cross, so both sides are approved.
+                    Some(ContactState::RequestedOut) => {
+                        self.upsert_contact(
+                            &sender,
+                            body.sender_name.as_deref(),
+                            ContactState::Approved,
+                            "",
+                            now_ms,
+                        )?;
+                        self.send(
+                            &sender,
+                            Kind::Edit,
+                            &Body::note(|b| {
+                                b.contact_accept =
+                                    Some(ContactAccept { certs_hex: vec![hex::encode(self.cert.to_bytes())] })
+                            }),
+                            false,
+                            now_ms,
+                        )?;
+                        Ok(Event::ContactAccepted { root_hex: peer_hex })
+                    }
+                    Some(ContactState::Approved) => Ok(Event::Ignored),
+                    // One pending request per sender: a newer one replaces the older.
+                    _ => {
+                        let note: String = req.note.chars().take(MAX_REQUEST_NOTE).collect();
+                        let name = body.sender_name.clone().unwrap_or_default();
+                        self.upsert_contact(&sender, Some(&name), ContactState::RequestedIn, &note, now_ms)?;
+                        Ok(Event::ContactRequest { root_hex: peer_hex, name, note })
+                    }
+                };
+            }
+            if let Some(acc) = &body.contact_accept
+                && sender != me
+            {
+                self.import_certs(&sender, &acc.certs_hex, now_ms)?;
+                if state == Some(ContactState::RequestedOut) {
+                    self.upsert_contact(&sender, None, ContactState::Approved, "", now_ms)?;
+                    return Ok(Event::ContactAccepted { root_hex: peer_hex });
+                }
+            }
+            return Ok(Event::Ignored);
+        }
+        self.apply(&sender, &opened.conv_uid, env, &body, sender == me)
+    }
+
+    fn peer_of_conv(&self, conv: &[u8; 32]) -> Result<Option<PublicKey>> {
+        let root: Option<Vec<u8>> = self
+            .store
+            .db
+            .query_row("SELECT root FROM contacts WHERE conv = ?1", params![&conv[..]], |r| r.get(0))
+            .optional()?;
+        root.map(|r| key32(&r)).transpose()
+    }
+
+    /// Applies a chat item (message, edit, delete, reaction) to the message tables.
+    fn apply(
+        &mut self,
+        sender: &PublicKey,
+        conv: &[u8; 32],
+        env: &Envelope,
+        body: &Body,
+        outgoing: bool,
+    ) -> Result<Event> {
+        let contact_hex = match self.peer_of_conv(conv)? {
+            Some(p) => hex::encode(p),
+            None => return Ok(Event::Ignored),
+        };
+        let kind = env.kind()?;
+        match kind {
+            Kind::Message => {
+                let n = self.store.db.execute(
+                    "INSERT OR IGNORE INTO messages (conv, sender_root, random_id, env_id, outgoing, hlc_ms, text, body)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![&conv[..], &sender[..], env.random_id, env.id, outgoing, env.hlc_ms, body.text.clone().unwrap_or_default(), body.to_json()],
+                )?;
+                if n == 0 {
+                    return Ok(Event::Duplicate);
+                }
+                Ok(Event::MessageAdded { contact_hex, message_id: self.store.db.last_insert_rowid() })
+            }
+            Kind::Edit | Kind::Delete | Kind::Reaction => {
+                let target = match kind {
+                    Kind::Edit => body.edit_target_id.clone(),
+                    Kind::Delete => body.delete_target_id.clone(),
+                    _ => body.reaction_target_id.clone(),
+                }
+                .ok_or(Error::Invalid("no target"))?;
+                let n = match kind {
+                    // Only the author may edit or delete.
+                    Kind::Edit => self.store.db.execute(
+                        "UPDATE messages SET text = ?3, edited = 1 WHERE env_id = ?1 AND sender_root = ?2 AND deleted = 0",
+                        params![target, &sender[..], body.text.clone().unwrap_or_default()],
+                    )?,
+                    Kind::Delete => self.store.db.execute(
+                        "UPDATE messages SET text = '', deleted = 1 WHERE env_id = ?1 AND sender_root = ?2",
+                        params![target, &sender[..]],
+                    )?,
+                    _ => {
+                        let emoji = body.reaction_emoji.clone().unwrap_or_default();
+                        if emoji.is_empty() {
+                            self.store.db.execute(
+                                "DELETE FROM reactions WHERE target_env_id = ?1 AND sender_root = ?2 AND hlc_ms <= ?3",
+                                params![target, &sender[..], env.hlc_ms],
+                            )?
+                        } else {
+                            self.store.db.execute(
+                                "INSERT INTO reactions (target_env_id, sender_root, emoji, hlc_ms) VALUES (?1, ?2, ?3, ?4)
+                                 ON CONFLICT(target_env_id, sender_root) DO UPDATE SET emoji = ?3, hlc_ms = ?4 WHERE ?4 > reactions.hlc_ms",
+                                params![target, &sender[..], emoji, env.hlc_ms],
+                            )?
+                        }
+                    }
+                };
+                if n == 0 {
+                    return Ok(Event::Ignored);
+                }
+                Ok(Event::MessageUpdated { contact_hex, env_id: target })
+            }
+            _ => Ok(Event::Ignored),
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Reading
+
+    fn row_to_message(&self, r: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
+        let body: String = r.get(8)?;
+        Ok(Message {
+            id: r.get(0)?,
+            env_id: r.get(1)?,
+            random_id: r.get(2)?,
+            outgoing: r.get(3)?,
+            hlc_ms: r.get(4)?,
+            text: r.get(5)?,
+            reply_to_id: Body::parse(&body).reply_to_id,
+            edited: r.get(6)?,
+            deleted: r.get(7)?,
+            delivered: r.get(9)?,
+            reactions: Vec::new(),
+        })
+    }
+
+    fn with_reactions(&self, mut m: Message) -> Result<Message> {
+        let mut st =
+            self.store.db.prepare("SELECT emoji, sender_root FROM reactions WHERE target_env_id = ?1")?;
+        m.reactions = st
+            .query_map(params![m.env_id], |r| {
+                Ok((r.get::<_, String>(0)?, hex::encode(r.get::<_, Vec<u8>>(1)?)))
+            })?
+            .filter_map(|r| r.ok())
+            .collect();
+        Ok(m)
+    }
+
+    const MSG_COLS: &'static str =
+        "id, env_id, random_id, outgoing, hlc_ms, text, edited, deleted, body, delivered";
+
+    fn message_by_env(&self, env_id: &str) -> Result<Option<Message>> {
+        let m = self
+            .store
+            .db
+            .query_row(
+                &format!("SELECT {} FROM messages WHERE env_id = ?1", Self::MSG_COLS),
+                params![env_id],
+                |r| self.row_to_message(r),
+            )
+            .optional()?;
+        m.map(|m| self.with_reactions(m)).transpose()
+    }
+
+    /// The last `limit` messages of a chat, oldest first.
+    pub fn messages(&self, with: &PublicKey, limit: usize) -> Result<Vec<Message>> {
+        let conv = dm_conv_uid(&self.root(), with);
+        let mut st = self.store.db.prepare(&format!(
+            "SELECT {} FROM messages WHERE conv = ?1 ORDER BY hlc_ms DESC, id DESC LIMIT ?2",
+            Self::MSG_COLS
+        ))?;
+        let rows: Vec<Message> = st
+            .query_map(params![&conv[..], limit as i64], |r| self.row_to_message(r))?
+            .filter_map(|r| r.ok())
+            .collect();
+        let mut out = rows.into_iter().map(|m| self.with_reactions(m)).collect::<Result<Vec<_>>>()?;
+        out.reverse();
+        Ok(out)
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Outbox
+
+    /// What is due now, grouped per device (at most `envelopes::MAX_PUSH` each).
+    pub fn due(&self, now_ms: i64) -> Result<Vec<Outgoing>> {
+        self.store.db.execute("DELETE FROM outbox WHERE expires_at_ms < ?1", params![now_ms])?;
+        let mut st = self.store.db.prepare(
+            "SELECT o.device_sign, o.root, e.json FROM outbox o JOIN envelopes e ON e.env_id = o.env_id
+             WHERE o.next_at_ms <= ?1 ORDER BY o.device_sign, e.hlc_ms",
+        )?;
+        let rows = st.query_map(params![now_ms], |r| {
+            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, String>(2)?))
+        })?;
+        let mut out: Vec<Outgoing> = Vec::new();
+        for row in rows {
+            let (dev, root, json) = row?;
+            let (dev, root) = (key32(&dev)?, key32(&root)?);
+            let Ok(env) = Envelope::from_json(&json) else { continue };
+            match out.last_mut() {
+                Some(o)
+                    if o.device_sign_pub == dev
+                        && o.envelopes.len() < veasna_proto::frames::MAX_PUSH_ENVELOPES =>
+                {
+                    o.envelopes.push(env)
+                }
+                _ => out.push(Outgoing { device_sign_pub: dev, root, envelopes: vec![env] }),
+            }
+        }
+        Ok(out)
+    }
+
+    /// A device acknowledged these envelopes.
+    pub fn delivered(&mut self, device_sign: &PublicKey, env_ids: &[String]) -> Result<()> {
+        let tx = self.store.db.unchecked_transaction()?;
+        for id in env_ids {
+            tx.execute(
+                "DELETE FROM outbox WHERE env_id = ?1 AND device_sign = ?2",
+                params![id, &device_sign[..]],
+            )?;
+            tx.execute(
+                "UPDATE messages SET delivered = 1 WHERE env_id = ?1 AND outgoing = 1
+                 AND (SELECT root FROM devices WHERE device_sign = ?2) != ?3",
+                params![id, &device_sign[..], &self.root()[..]],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Delivery to a device failed: try again later, backing off from 5 s up to 1 h.
+    pub fn retry_later(&mut self, device_sign: &PublicKey, env_ids: &[String], now_ms: i64) -> Result<()> {
+        let tx = self.store.db.unchecked_transaction()?;
+        for id in env_ids {
+            tx.execute(
+                "UPDATE outbox SET attempts = attempts + 1,
+                 next_at_ms = ?3 + min(3600000, 5000 * (1 << min(attempts, 10)))
+                 WHERE env_id = ?1 AND device_sign = ?2",
+                params![id, &device_sign[..], now_ms],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Makes everything waiting for a device due now (it just came online).
+    pub fn wake(&mut self, device_sign: &PublicKey) -> Result<()> {
+        self.store
+            .db
+            .execute("UPDATE outbox SET next_at_ms = 0 WHERE device_sign = ?1", params![&device_sign[..]])?;
+        Ok(())
+    }
+
+    /// Where a device said (in its card) it can be dialled: `(relay URL, public addresses)`.
+    pub fn card_hint(&self, device_sign: &PublicKey) -> Result<Option<(String, Vec<SocketAddr>)>> {
+        let mut st = self.store.db.prepare("SELECT hints FROM contacts")?;
+        let want = hex::encode(device_sign);
+        for row in st.query_map([], |r| r.get::<_, String>(0))? {
+            let hints: Vec<(String, String, Vec<String>)> = serde_json::from_str(&row?).unwrap_or_default();
+            if let Some((_, relay, addrs)) = hints.into_iter().find(|(d, _, _)| *d == want) {
+                return Ok(Some((relay, addrs.iter().filter_map(|a| a.parse().ok()).collect())));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Device keys of everyone we know (contacts and our own other devices), for recognising
+    /// their LAN beacons (PROTOCOL §6.3).
+    pub fn known_device_keys(&self) -> Result<Vec<PublicKey>> {
+        let mut st = self.store.db.prepare("SELECT device_sign FROM devices WHERE device_sign != ?1")?;
+        let rows = st.query_map(params![&self.cert.device_sign_pub[..]], |r| r.get::<_, Vec<u8>>(0))?;
+        Ok(rows.filter_map(|r| r.ok()).filter_map(|k| key32(&k).ok()).collect())
+    }
+
+    /// Who may connect to us directly: our own devices and every non-blocked contact or
+    /// requester. A stranger may connect only to send a contact request (PROTOCOL §6.2).
+    pub fn is_blocked(&self, root: &PublicKey) -> Result<bool> {
+        Ok(self.contact_state(root)? == Some(ContactState::Blocked))
+    }
+
+    /// True when blobs may be accepted from this root (own account or approved contact).
+    pub fn is_approved(&self, root: &PublicKey) -> Result<bool> {
+        Ok(*root == self.root() || self.contact_state(root)? == Some(ContactState::Approved))
+    }
+}
+
+fn random_i64() -> i64 {
+    use rand_core::{OsRng, RngCore};
+    // Positive, so ids read the same in every language.
+    (OsRng.next_u64() >> 1) as i64
+}

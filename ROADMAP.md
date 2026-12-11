@@ -30,11 +30,14 @@ frame decoder has run for an hour without a crash.
 
 ## M2 — Two devices talk (`veasna-cli`)
 
-- [ ] SQLCipher store and migrations
-- [ ] iroh endpoint, `hello` and `push`
-- [ ] LAN beacon
-- [ ] Contact request and accept
-- [ ] Outbox and delivery loop
+- [x] `veasna-cli`: init, restore, phrase, run (link, add, contacts, accept, send, chat, peer)
+
+- [x] SQLCipher store and migrations
+- [x] Engine without a network: account (create, restore from 24 words), contacts, messages, edits, deletes, reactions, outbox with back-off
+- [x] iroh endpoint, `hello` and `push` (pipelined, one round trip)
+- [x] LAN beacon (send every 20 s, recognise contacts and own devices, wake their mail)
+- [x] Contact request and accept (crossing requests approve both sides)
+- [x] Outbox and delivery loop (wakes on send, on a device coming online, and every 30 s)
 - [ ] Loopback test account: the "Add Loopback Test" offer and the Jassica switches ([docs/features/loopback-test.md](docs/features/loopback-test.md))
 
 **Done when** `veasna-cli` on two laptops can add each other by link and chat on the same Wi-Fi,

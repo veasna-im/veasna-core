@@ -65,10 +65,25 @@ Details are in [ARCHITECTURE.md](ARCHITECTURE.md).
 cargo test                     # unit tests + test vectors
 ```
 
-Today the workspace holds `crates/veasna-proto`, the pure protocol crate (milestone M1 in
-[ROADMAP.md](ROADMAP.md)). `veasna-cli` arrives with M2.
+The workspace holds three crates (see [ARCHITECTURE.md](ARCHITECTURE.md)):
 
-Rust 1.85 or newer (edition 2024).
+| Crate | What it is |
+|---|---|
+| `veasna-proto` | the protocol as pure functions, checked against `test-vectors/` |
+| `veasna-core` | the engine: encrypted store, contacts, messages, outbox, iroh transport, LAN beacon |
+| `veasna-cli` | a command-line client for tests and scripting |
+
+Try two accounts on one machine (they find each other by LAN beacon):
+
+```bash
+cargo build -p veasna-cli
+python3 scripts/cli-chat-test.py          # scripted: request, accept, two messages
+# or by hand, in two terminals:
+target/debug/veasna-cli --data alice init --name Alice
+target/debug/veasna-cli --data alice run   # then: link, add <link>, contacts, accept 1, send 1 hi
+```
+
+Rust 1.87 or newer (edition 2024).
 
 ## Licence
 
