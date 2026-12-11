@@ -7,7 +7,7 @@
 use crate::{Core, Event};
 use iroh::endpoint::{Connection, RecvStream, SendStream, presets};
 use iroh::{Endpoint, EndpointAddr, RelayMap, RelayMode, RelayUrl, SecretKey, TransportAddr};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -70,6 +70,11 @@ pub struct Node {
     mail_up: Mutex<BTreeSet<String>>,
     events: broadcast::Sender<Event>,
     kick: Notify,
+    /// Envelopes being pushed to a device right now, `(device, env id)`: a round never waits
+    /// for them, and never pushes them twice.
+    in_flight: Mutex<HashSet<(PublicKey, String)>>,
+    /// A relay mailbox put round is running.
+    mail_busy: std::sync::atomic::AtomicBool,
     app: String,
     device_name: String,
 }
@@ -234,6 +239,8 @@ impl Node {
             addrs: Mutex::new(HashMap::new()),
             events,
             kick: Notify::new(),
+            in_flight: Mutex::new(HashSet::new()),
+            mail_busy: std::sync::atomic::AtomicBool::new(false),
             app: cfg.app,
             inbound: Mutex::new(HashMap::new()),
             passes_seen: Mutex::new(Vec::new()),
@@ -567,6 +574,10 @@ impl Node {
     // -----------------------------------------------------------------------------------------
     // Sending side
 
+    /// Sends what is due. A round only starts work and never waits for it: each push runs on its
+    /// own and records its device's result the moment it answers, so a new message goes out at
+    /// once even while another device (an offline own device, a contact taking a large file) is
+    /// still being dialled. Offline devices back off in the outbox (5 s up to 1 h).
     async fn delivery_loop(self: Arc<Self>) {
         loop {
             // A contact was approved or removed: mailbox sessions register their passes again.
@@ -584,15 +595,36 @@ impl Node {
             if let Err(e) = self.core().sync_contacts(now_ms()) {
                 tracing::debug!("contact snapshot: {e}");
             }
-            let due = self.core().due(now_ms()).unwrap_or_default();
-            let mut tasks = Vec::new();
-            for out in due {
-                let node = self.clone();
-                tasks.push(tokio::spawn(async move {
-                    let ids: Vec<String> = out.envelopes.iter().map(|e| e.id.clone()).collect();
-                    let r = node.push(&out.device_sign_pub, &out.root, out.envelopes).await;
+            self.start_pushes();
+            self.start_mailbox_puts();
+            tokio::select! {
+                _ = self.kick.notified() => {}
+                _ = tokio::time::sleep(TICK) => {}
+            }
+        }
+    }
+
+    /// Starts a push for every device with due envelopes that aren't already on their way.
+    fn start_pushes(self: &Arc<Self>) {
+        let due = self.core().due(now_ms()).unwrap_or_default();
+        for mut out in due {
+            {
+                let mut busy = self.in_flight.lock().unwrap_or_else(|p| p.into_inner());
+                out.envelopes.retain(|e| !busy.contains(&(out.device_sign_pub, e.id.clone())));
+                if out.envelopes.is_empty() {
+                    continue;
+                }
+                for e in &out.envelopes {
+                    busy.insert((out.device_sign_pub, e.id.clone()));
+                }
+            }
+            let node = self.clone();
+            tokio::spawn(async move {
+                let ids: Vec<String> = out.envelopes.iter().map(|e| e.id.clone()).collect();
+                let r = node.push(&out.device_sign_pub, &out.root, out.envelopes).await;
+                {
                     let mut core = node.core();
-                    match r {
+                    match &r {
                         Ok(n) => {
                             tracing::debug!(
                                 "pushed {} to {}: {n} accepted",
@@ -606,16 +638,34 @@ impl Node {
                             let _ = core.retry_later(&out.device_sign_pub, &ids, now_ms());
                         }
                     }
-                }));
-            }
-            for t in tasks {
-                let _ = t.await;
-            }
-            self.put_own_mail().await;
-            let mail = self.core().due_for_mailbox(now_ms()).unwrap_or_default();
+                }
+                {
+                    let mut busy = node.in_flight.lock().unwrap_or_else(|p| p.into_inner());
+                    for id in ids {
+                        busy.remove(&(out.device_sign_pub, id));
+                    }
+                }
+                // More may have queued for this device while it was busy.
+                if r.is_ok() {
+                    node.kick();
+                }
+            });
+        }
+    }
+
+    /// Leaves mail in relay mailboxes, beside direct pushes; one such round at a time.
+    fn start_mailbox_puts(self: &Arc<Self>) {
+        use std::sync::atomic::Ordering;
+        if self.mail_busy.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let node = self.clone();
+        tokio::spawn(async move {
+            node.put_own_mail().await;
+            let mail = node.core().due_for_mailbox(now_ms()).unwrap_or_default();
             for out in mail {
                 let ids: Vec<String> = out.envelopes.iter().map(|e| e.id.clone()).collect();
-                match self.put_mail(&out).await {
+                match node.put_mail(&out).await {
                     Ok(done) if !done.is_empty() => {
                         tracing::debug!(
                             "{} of {} envelopes left in {}'s mailbox",
@@ -623,17 +673,14 @@ impl Node {
                             ids.len(),
                             hex::encode(&out.root[..4])
                         );
-                        let _ = self.core().mailboxed(&out.root, &done);
+                        let _ = node.core().mailboxed(&out.root, &done);
                     }
                     Ok(_) => {}
                     Err(e) => tracing::debug!("mailbox put for {}: {e}", hex::encode(&out.root[..4])),
                 }
             }
-            tokio::select! {
-                _ = self.kick.notified() => {}
-                _ = tokio::time::sleep(TICK) => {}
-            }
-        }
+            node.mail_busy.store(false, Ordering::Release);
+        });
     }
 
     fn dial_addr(&self, device: &PublicKey) -> NetResult<EndpointAddr> {
@@ -901,35 +948,45 @@ impl Node {
     /// Keeps history in step with the account's other devices: each one at start, and every 10
     /// minutes while it can be reached.
     async fn history_loop(self: Arc<Self>) {
-        let mut last: HashMap<PublicKey, std::time::Instant> = HashMap::new();
+        let last: Arc<Mutex<HashMap<PublicKey, std::time::Instant>>> = Arc::default();
         tokio::time::sleep(Duration::from_secs(8)).await;
         loop {
             let (devices, me) = {
                 let c = self.core();
                 (c.devices_of(&c.root(), now_ms()).unwrap_or_default(), c.cert().device_sign_pub)
             };
-            for d in devices.iter().filter(|d| d.device_sign_pub != me) {
-                if last.get(&d.device_sign_pub).is_some_and(|t| t.elapsed() < Duration::from_secs(600)) {
+            // All own devices at once: an offline one never holds up the others.
+            let mut round = tokio::task::JoinSet::new();
+            for d in devices.into_iter().filter(|d| d.device_sign_pub != me) {
+                let dev = d.device_sign_pub;
+                let fresh = last
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get(&dev)
+                    .is_some_and(|t| t.elapsed() < Duration::from_secs(600));
+                if fresh {
                     continue;
                 }
-                match self.sync_history(&d.device_sign_pub).await {
-                    Ok((n, f)) => {
-                        tracing::debug!(
-                            "history with {}: {n} new, {f} files",
-                            hex::encode(&d.device_sign_pub[..4])
-                        );
-                        last.insert(d.device_sign_pub, std::time::Instant::now());
-                    }
-                    Err(e) => {
-                        tracing::debug!("history with {}: {e}", hex::encode(&d.device_sign_pub[..4]));
-                        // Not reachable now: try again in 2 minutes, not every round.
-                        let retry = std::time::Instant::now().checked_sub(Duration::from_secs(480));
-                        if let Some(t) = retry {
-                            last.insert(d.device_sign_pub, t);
+                let (node, last) = (self.clone(), last.clone());
+                round.spawn(async move {
+                    let r = node.sync_history(&dev).await;
+                    let mut last = last.lock().unwrap_or_else(|p| p.into_inner());
+                    match r {
+                        Ok((n, f)) => {
+                            tracing::debug!("history with {}: {n} new, {f} files", hex::encode(&dev[..4]));
+                            last.insert(dev, std::time::Instant::now());
+                        }
+                        Err(e) => {
+                            tracing::debug!("history with {}: {e}", hex::encode(&dev[..4]));
+                            // Not reachable now: try again in 2 minutes, not every round.
+                            if let Some(t) = std::time::Instant::now().checked_sub(Duration::from_secs(480)) {
+                                last.insert(dev, t);
+                            }
                         }
                     }
-                }
+                });
             }
+            while round.join_next().await.is_some() {}
             tokio::time::sleep(Duration::from_secs(30)).await;
         }
     }
