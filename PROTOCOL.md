@@ -736,6 +736,9 @@ Try these in order: the address a device last dialed you from, a fresh `hint` fr
 from the contact card, then a pkarr lookup at relays with the `dns` feature. A device publishes
 its home relay through pkarr and holds a connection to that home relay. *Note:* iroh closes an
 idle connection to a non-home relay after 60 s. Keep connections that you reuse warm.
+When a device dials in from an address none of its open connections came from, it restarted:
+close its older connections. Otherwise iroh keeps routing your own dials to it through a dead
+connection until that times out, and mail for it stalls.
 
 ## 7. Own-device sync
 
@@ -995,6 +998,7 @@ HLC (§4.1) keeps a device's own envelopes in order even when its clock steps ba
 
 | Date | Change |
 |---|---|
+| 2026-12-11 | §6.4 close the old connections of a device that dials in from a new address (it restarted). Found while sending the first file from Lite to ImCloud. |
 | 2026-12-11 | §3.3 a request from an approved root is answered with a fresh accept; §6.4 dial back the address a device dialed in from; §4.5 `delivery_report` fields explained. Found by the first Lite ↔ ImCloud P2P test. |
 | 2026-12-11 | §3.1 card vectors (`cards`). |
 | 2026-12-11 | §6.2 / §7.2 frame fields written out exactly: the blob frame carries the hash as 64 hex characters (not 32 bytes), `relay_list` is a JSON string, `ack.accepted` is a count, the dialer pipelines `hello` + `push`; `frames` vector. §2.6: removed a leftover sentence (the newest certificate decides, not the OR of all). |

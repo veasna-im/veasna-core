@@ -154,6 +154,8 @@ commands:
   contacts                list contacts and requests (numbered)
   accept <n>              accept request number n
   send <n> <text>         send a message
+  file <n> <path>         send a file (up to 64 MiB)
+  save <#> [folder]       save the file of message # (default: this folder)
   chat <n>                show the last messages with n
   peer <device> <ip:port> tell the app where a device is (when the beacon can't)
   waiting                 messages not yet delivered, per device
@@ -195,8 +197,12 @@ async fn repl(node: Arc<Node>) {
                             .and_then(|list| list.into_iter().find(|m| m.id == message_id))
                         && !m.outgoing
                     {
-                        println!("< [{}] {}", &contact_hex[..8], m.text);
+                        let what = m.file.as_ref().map(file_line).unwrap_or(m.text);
+                        println!("< [{}] #{} {what}", &contact_hex[..8], m.id);
                     }
+                }
+                Event::FileReady { contact_hex, message_id } => {
+                    println!("< [{}] #{message_id} file arrived (save {message_id})", &contact_hex[..8])
                 }
                 _ => {}
             }
@@ -287,6 +293,36 @@ async fn repl(node: Arc<Node>) {
                         .map_err(|e| e.to_string())?;
                     node.kick();
                 }
+                "file" => {
+                    let (who, path) = rest.split_once(' ').ok_or("usage: file <n> <path>")?;
+                    let c = pick(&node, who).ok_or("no such contact")?;
+                    let path = std::path::Path::new(path.trim());
+                    let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let m = node
+                        .core()
+                        .send_file(&root_of(&c).ok_or("bad id")?, &data, &name, mime_of(&name), now())
+                        .map_err(|e| e.to_string())?;
+                    println!("#{} sending {}", m.id, m.file.as_ref().map(file_line).unwrap_or_default());
+                    node.kick();
+                }
+                "save" => {
+                    let mut it = rest.split_whitespace();
+                    let id: i64 = it
+                        .next()
+                        .and_then(|s| s.trim_start_matches('#').parse().ok())
+                        .ok_or("usage: save <message #> [folder]")?;
+                    let dir = std::path::PathBuf::from(it.next().unwrap_or("."));
+                    let (bytes, name) = {
+                        let c = node.core();
+                        let bytes = c.file_bytes(id).map_err(|e| e.to_string())?;
+                        let name = c.message(id).ok().flatten().and_then(|m| m.file).map(|f| f.file_name);
+                        (bytes, name.unwrap_or_else(|| "file".into()))
+                    };
+                    let path = free_path(&dir, &name);
+                    std::fs::write(&path, &bytes[..]).map_err(|e| format!("{}: {e}", path.display()))?;
+                    println!("saved {}", path.display());
+                }
                 "chat" => {
                     let c = pick(&node, rest).ok_or("no such contact")?;
                     for m in
@@ -294,7 +330,14 @@ async fn repl(node: Arc<Node>) {
                     {
                         let who = if m.outgoing { "me" } else { c.name.as_str() };
                         let tick = if m.outgoing && m.delivered { " ✓" } else { "" };
-                        println!("{who}: {}{tick}", if m.deleted { "(deleted)" } else { &m.text });
+                        let what = if m.deleted {
+                            "(deleted)".to_string()
+                        } else if let Some(f) = &m.file {
+                            file_line(f)
+                        } else {
+                            m.text.clone()
+                        };
+                        println!("#{} {who}: {what}{tick}", m.id);
                     }
                 }
                 "peer" => {
@@ -314,4 +357,54 @@ async fn repl(node: Arc<Node>) {
             println!("! {e}");
         }
     }
+}
+
+fn file_line(f: &veasna_core::FileInfo) -> String {
+    let state = if f.multi_part {
+        " (sent in parts: not supported yet)"
+    } else if f.available {
+        ""
+    } else {
+        " (on its way)"
+    };
+    format!("[file {} · {}]{state}", f.file_name, human_size(f.size))
+}
+
+fn human_size(n: u64) -> String {
+    match n {
+        n if n >= 1 << 20 => format!("{:.1} MiB", n as f64 / (1 << 20) as f64),
+        n if n >= 1 << 10 => format!("{:.1} KiB", n as f64 / 1024.0),
+        n => format!("{n} bytes"),
+    }
+}
+
+/// A rough MIME type from the file name, for the receiver's preview.
+fn mime_of(name: &str) -> &'static str {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "pdf" => "application/pdf",
+        "txt" | "md" => "text/plain",
+        "mp4" => "video/mp4",
+        "mp3" => "audio/mpeg",
+        "zip" => "application/zip",
+        _ => "application/octet-stream",
+    }
+}
+
+/// `dir/name`, or `dir/name (2)` and so on when that file exists. Never overwrites.
+fn free_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let name = veasna_core::clean_file_name(name);
+    let first = dir.join(&name);
+    if !first.exists() {
+        return first;
+    }
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s.to_string(), format!(".{e}")),
+        _ => (name.clone(), String::new()),
+    };
+    (2..).map(|i| dir.join(format!("{stem} ({i}){ext}"))).find(|p| !p.exists()).unwrap_or(first)
 }

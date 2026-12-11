@@ -19,6 +19,7 @@ use veasna_proto::identity::{DeviceCert, PublicKey};
 /// The ALPN of the direct transport (PROTOCOL §6.1).
 pub const ALPN: &[u8] = b"imcloud/p2p/1";
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
+const BLOB_TIMEOUT: Duration = Duration::from_secs(600);
 const DIAL_TIMEOUT: Duration = Duration::from_secs(12);
 const TICK: Duration = Duration::from_secs(30);
 
@@ -42,12 +43,17 @@ pub struct NetConfig {
     pub device_name: String,
 }
 
+/// An open connection a device made to us, and the addresses it came from.
+type Inbound = (Connection, BTreeSet<TransportAddr>);
+
 /// A running device: the engine, its endpoint and its background tasks.
 pub struct Node {
     core: Mutex<Core>,
     endpoint: Endpoint,
     /// Fresh dial hints from `hello` / `hello_ok` and from the app (beacon, tests).
     addrs: Mutex<HashMap<PublicKey, BTreeSet<TransportAddr>>>,
+    /// Open connections other devices made to us, with the addresses they came from.
+    inbound: Mutex<HashMap<PublicKey, Vec<Inbound>>>,
     events: broadcast::Sender<Event>,
     kick: Notify,
     app: String,
@@ -86,6 +92,11 @@ fn io<E: std::fmt::Display>(e: E) -> NetError {
 
 async fn timed<T>(f: impl std::future::Future<Output = NetResult<T>>) -> NetResult<T> {
     tokio::time::timeout(IO_TIMEOUT, f).await.map_err(|_| NetError::Timeout)?
+}
+
+/// Reading or writing a blob frame of up to 100 MiB may take a while on a slow link.
+async fn blob_timed<T>(f: impl std::future::Future<Output = NetResult<T>>) -> NetResult<T> {
+    tokio::time::timeout(BLOB_TIMEOUT, f).await.map_err(|_| NetError::Timeout)?
 }
 
 async fn write_msg(send: &mut SendStream, m: &Message) -> NetResult<()> {
@@ -157,6 +168,7 @@ impl Node {
             events,
             kick: Notify::new(),
             app: cfg.app,
+            inbound: Mutex::new(HashMap::new()),
             device_name: cfg.device_name,
         });
         tokio::spawn(Self::accept_loop(node.clone()));
@@ -297,6 +309,7 @@ impl Node {
                 if conn.alpn() != ALPN {
                     return;
                 }
+                node.note_inbound(&conn);
                 while let Ok((send, recv)) = conn.accept_bi().await {
                     let node = node.clone();
                     let conn = conn.clone();
@@ -308,6 +321,30 @@ impl Node {
                 }
             });
         }
+    }
+
+    /// A device that dials in from a new address has restarted: its older connections to us are
+    /// dead, and iroh would keep routing our own dials through them until they time out. Close them.
+    fn note_inbound(&self, conn: &Connection) {
+        let remote: PublicKey = *conn.remote_id().as_bytes();
+        let here: BTreeSet<TransportAddr> = conn.paths().iter().map(|p| p.remote_addr().clone()).collect();
+        let mut map = self.inbound.lock().unwrap_or_else(|p| p.into_inner());
+        let list = map.entry(remote).or_default();
+        list.retain(|(c, from)| {
+            if c.close_reason().is_some() {
+                return false;
+            }
+            if !here.is_empty() && from.is_disjoint(&here) {
+                tracing::debug!(
+                    "{}: dialed in from a new address, closing its old connection",
+                    hex::encode(&remote[..4])
+                );
+                c.close(1u32.into(), b"superseded");
+                return false;
+            }
+            true
+        });
+        list.push((conn.clone(), here));
     }
 
     async fn serve(&self, conn: &Connection, mut send: SendStream, mut recv: RecvStream) -> NetResult<()> {
@@ -360,20 +397,11 @@ impl Node {
             Message::Push { envelopes } => envelopes,
             _ => return Err(NetError::Protocol("expected push".into())),
         };
-        // Files arrive with a later milestone: ask for none, and read to blobs_done.
-        write_msg(&mut send, &Message::Need { blobs: Vec::new() }).await?;
-        loop {
-            match timed(read_frame(&mut recv)).await? {
-                Frame::Json(Message::BlobsDone) => break,
-                Frame::Blob { .. } => {}
-                _ => return Err(NetError::Protocol("expected blobs_done".into())),
-            }
-        }
         let mut accepted = 0u32;
         let mut events = Vec::new();
         // Messages from a contact that reached this device, for its delivery report (§4.5).
         let mut reached: Vec<(String, i64)> = Vec::new();
-        {
+        let wanted = {
             let mut core = self.core();
             for env in envelopes.iter().take(frames::MAX_PUSH_ENVELOPES) {
                 match core.receive(env, now) {
@@ -391,6 +419,29 @@ impl Node {
                     }
                 }
             }
+            // Files of messages we now hold (only approved senders' messages are stored, so an
+            // unapproved sender is asked for nothing).
+            core.wanted_blobs(&envelopes).unwrap_or_default()
+        };
+        write_msg(&mut send, &Message::Need { blobs: wanted.clone() }).await?;
+        loop {
+            match blob_timed(read_frame(&mut recv)).await? {
+                Frame::Json(Message::BlobsDone) => break,
+                Frame::Blob { sha256, bytes } => {
+                    let sha = hex::encode(sha256);
+                    // Keep only what we asked for; the frame decoder already checked the hash.
+                    if wanted.contains(&sha) {
+                        match self.core().store_blob(&sha, &bytes, now_ms()) {
+                            Ok(ready) => events.extend(ready),
+                            Err(e) => tracing::debug!("blob {sha}: {e}"),
+                        }
+                    }
+                }
+                _ => return Err(NetError::Protocol("expected blobs_done".into())),
+            }
+        }
+        {
+            let mut core = self.core();
             if !reached.is_empty() && cert.user_root_pub != core.root() {
                 let _ =
                     core.report_delivered(&cert.user_root_pub, &reached, VIA_DIRECT, &self.device_name, now);
@@ -468,10 +519,12 @@ impl Node {
         envelopes: Vec<veasna_proto::envelope::Envelope>,
     ) -> NetResult<u32> {
         let target = self.dial_addr(device)?;
+        tracing::debug!("dial {} at {:?}", hex::encode(&device[..4]), target.addrs);
         let conn = tokio::time::timeout(DIAL_TIMEOUT, self.endpoint.connect(target, ALPN))
             .await
             .map_err(|_| NetError::Timeout)?
             .map_err(|e| NetError::Connect(e.to_string()))?;
+        tracing::debug!("connected {}", hex::encode(&device[..4]));
         let (mut send, mut recv) = conn.open_bi().await.map_err(io)?;
         let cert_hex = hex::encode(self.core().cert().to_bytes());
         write_msg(
@@ -485,8 +538,12 @@ impl Node {
             },
         )
         .await?;
+        // Files these envelopes point at, which the receiver may ask for (§6.2).
+        let offered = self.core().blobs_of(&envelopes).unwrap_or_default();
         write_msg(&mut send, &Message::Push { envelopes }).await?;
-        write_msg(&mut send, &Message::BlobsDone).await?;
+        if offered.is_empty() {
+            write_msg(&mut send, &Message::BlobsDone).await?;
+        }
         let result = timed(async {
             match read_msg(&mut recv).await? {
                 Message::HelloOk { cert_hex, hint, .. } => {
@@ -503,15 +560,43 @@ impl Node {
                 Message::Refused { reason } => return Err(NetError::Refused(reason)),
                 _ => return Err(NetError::Protocol("unexpected reply".into())),
             }
-            let Message::Need { .. } = read_msg(&mut recv).await? else {
+            tracing::debug!("hello_ok from {}", hex::encode(&device[..4]));
+            let Message::Need { blobs } = read_msg(&mut recv).await? else {
                 return Err(NetError::Protocol("expected need".into()));
             };
-            match read_msg(&mut recv).await? {
-                Message::Ack { accepted } => Ok(accepted),
-                _ => Err(NetError::Protocol("expected ack".into())),
-            }
+            Ok(blobs)
         })
         .await;
+        let result = match result {
+            Ok(need) if !offered.is_empty() => {
+                tracing::debug!("need {} of {} offered blobs", need.len(), offered.len());
+                // Send at most what was asked, and only blobs of this push.
+                for sha in need.iter().map(|h| h.to_ascii_lowercase()).filter(|h| offered.contains(h)) {
+                    let data = self.core().blob(&sha).ok().flatten();
+                    if let Some(data) = data {
+                        let frame =
+                            frames::encode_blob(&data).map_err(|e| NetError::Protocol(e.to_string()))?;
+                        blob_timed(async { send.write_all(&frame).await.map_err(io) }).await?;
+                    }
+                }
+                write_msg(&mut send, &Message::BlobsDone).await?;
+                Ok(())
+            }
+            Ok(_) => Ok(()),
+            Err(e) => Err(e),
+        };
+        let result = match result {
+            Err(e) => Err(e),
+            Ok(()) => {
+                timed(async {
+                    match read_msg(&mut recv).await? {
+                        Message::Ack { accepted } => Ok(accepted),
+                        _ => Err(NetError::Protocol("expected ack".into())),
+                    }
+                })
+                .await
+            }
+        };
         let _ = send.finish();
         conn.close(0u32.into(), b"done");
         result

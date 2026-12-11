@@ -38,6 +38,8 @@ frame decoder has run for an hour without a crash.
 - [x] LAN beacon (send every 20 s, recognise contacts and own devices, wake their mail)
 - [x] Contact request and accept (crossing requests approve both sides)
 - [x] Outbox and delivery loop (wakes on send, on a device coming online, and every 30 s)
+- [x] Files of up to 64 MiB: one blob, `need` and blob frames (§5, §6.2); `file` / `save` in `veasna-cli`
+- [x] Chats with ImCloud over direct P2P (request, accept, messages, files, delivered ticks)
 - [ ] Loopback test account: the "Add Loopback Test" offer and the Jassica switches ([docs/features/loopback-test.md](docs/features/loopback-test.md))
 
 **Done when** `veasna-cli` on two laptops can add each other by link and chat on the same Wi-Fi,
@@ -49,7 +51,7 @@ and across the internet through a public veasna-relay.
 - [ ] §8 device linking (finalise the spec, then the code and its vectors)
 - [ ] §7 own-device sync, for contacts and history
 - [ ] §9 relay mailbox: passes, register, put, fetch
-- [ ] Delivery reports and read receipts
+- [ ] Read receipts (delivery reports are sent since M2)
 
 **Done when** a message sent while Bob's laptop is off arrives when it starts, and a newly linked
 laptop shows the whole chat history.

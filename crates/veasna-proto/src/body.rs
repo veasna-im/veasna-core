@@ -18,8 +18,11 @@ where
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlobRef {
     pub sha256_hex: String,
+    #[serde(default)]
     pub size: u64,
+    #[serde(default)]
     pub mime_type: String,
+    #[serde(default)]
     pub file_name: String,
     pub file_key_hex: String,
 }
@@ -104,6 +107,10 @@ pub struct Body {
     pub honour_certs: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub delivery_report: Option<DeliveryReport>,
+    /// Blob hashes of a file sent in several parts by another app (§5). Lite only reads it, to
+    /// show such a file as unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub parts: Option<Vec<String>>,
 }
 
 impl Body {

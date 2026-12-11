@@ -36,6 +36,16 @@ async fn next(rx: &mut tokio::sync::broadcast::Receiver<Event>) -> Event {
     tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.expect("event in time").expect("event")
 }
 
+/// The next event that is not an ignored note (delivery reports arrive as those).
+async fn next_shown(rx: &mut tokio::sync::broadcast::Receiver<Event>) -> Event {
+    loop {
+        match next(rx).await {
+            Event::Ignored => continue,
+            ev => return ev,
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn request_accept_and_chat_over_quic() {
     let (a, b) = (node("Alice").await, node("Bob").await);
@@ -115,6 +125,31 @@ async fn dial_back_and_delivery_report() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_file_crosses_with_need_and_blob_frames() {
+    let (a, b) = (node("Alice").await, node("Bob").await);
+    link_up(&a, &b);
+    let (mut a_rx, mut b_rx) = (a.subscribe(), b.subscribe());
+    let link = b.core().card_link("", &[], now()).expect("link");
+    let b_root = a.core().add_contact(&link, "", now()).expect("add");
+    a.kick();
+    assert!(matches!(next(&mut b_rx).await, Event::ContactRequest { .. }));
+    let a_root = a.core().root();
+    b.core().accept_contact(&a_root, now()).expect("accept");
+    b.kick();
+    assert!(matches!(next(&mut a_rx).await, Event::ContactAccepted { .. }));
+
+    // 3 MiB: many chunks, one blob, in the same exchange as its message.
+    let plain: Vec<u8> = (0..3 * 1024 * 1024u32).map(|i| (i.wrapping_mul(7) % 253) as u8).collect();
+    a.core().send_file(&b_root, &plain, "big.bin", "", now()).expect("send");
+    a.kick();
+    assert!(matches!(next(&mut b_rx).await, Event::MessageAdded { .. }));
+    let Event::FileReady { message_id, .. } = next(&mut b_rx).await else { panic!("file") };
+    assert_eq!(&b.core().file_bytes(message_id).expect("open")[..], &plain[..]);
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn lan_beacon_finds_a_contact() {
     // Two nodes that only know each other's keys: the beacon supplies the address.
     let mk = |name: &'static str| async move {
@@ -137,6 +172,45 @@ async fn lan_beacon_finds_a_contact() {
         // Some CI runners have no multicast route; say so instead of failing.
         other => eprintln!("beacon did not arrive on this machine ({other:?}); skipping"),
     }
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restarted_contact_is_reached_at_its_new_port() {
+    // Bob's app restarts (same device key, new port) and dials Alice; she must reach him there,
+    // even though her endpoint still remembers his old connection.
+    let dir = tempfile::tempdir().expect("dir");
+    let db = dir.path().join("bob.db");
+    let db = db.to_str().expect("path");
+    let a = node("Alice").await;
+    let b_core = Core::create(Store::open(db, &[5; 32]).expect("store"), "Bob", now()).expect("account");
+    let cfg = || NetConfig { bind: Some("127.0.0.1:0".parse().expect("addr")), ..NetConfig::default() };
+    let b = Node::start(b_core, cfg()).await.expect("bob");
+    link_up(&a, &b);
+    let (mut a_rx, mut b_rx) = (a.subscribe(), b.subscribe());
+    let link = b.core().card_link("", &[], now()).expect("link");
+    let b_root = a.core().add_contact(&link, "", now()).expect("add");
+    a.kick();
+    assert!(matches!(next(&mut b_rx).await, Event::ContactRequest { .. }));
+    let a_root = a.core().root();
+    b.core().accept_contact(&a_root, now()).expect("accept");
+    b.kick();
+    assert!(matches!(next(&mut a_rx).await, Event::ContactAccepted { .. }));
+    b.shutdown().await;
+    drop(b);
+
+    let b = Node::start(Core::load(Store::open(db, &[5; 32]).expect("store")).expect("load"), cfg())
+        .await
+        .expect("bob again");
+    tell(&b, &a);
+    let mut b_rx = b.subscribe();
+    b.core().send_text(&a_root, "back", None, now()).expect("send");
+    b.kick();
+    assert!(matches!(next_shown(&mut a_rx).await, Event::MessageAdded { .. }));
+    a.core().send_text(&b_root, "welcome back", None, now()).expect("reply");
+    a.kick();
+    assert!(matches!(next_shown(&mut b_rx).await, Event::MessageAdded { .. }));
     a.shutdown().await;
     b.shutdown().await;
 }
