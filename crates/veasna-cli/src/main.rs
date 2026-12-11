@@ -283,7 +283,7 @@ async fn repl(node: Arc<Node>) {
                 match c.reputation(&root, now()) {
                     Ok(Some(r)) => println!(
                         "* {}: {} (level {}, score {}){} · badges {badges:#07b}",
-                        &arg.get(..8).unwrap_or("you"),
+                        arg.get(..8).unwrap_or("you"),
                         r.level_name,
                         r.level,
                         r.score,
