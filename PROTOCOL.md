@@ -523,7 +523,7 @@ mailboxes store and forward envelopes without being able to read them.
 
 | Field | Meaning |
 |---|---|
-| `kind` | `message`=1, `edit`=2, `delete`=3, `reaction`=4, `cert`=5, `revocation`=6, `group_event`=7. The number is the **kind tag**, used in hashes. Lite v0.1 sends 1–4. |
+| `kind` | `message`=1, `edit`=2, `delete`=3, `reaction`=4, `cert`=5, `revocation`=6, `group_event`=7. The number is the **kind tag**, used in hashes. Lite v0.1 sends 1–5 (5 only as an announcement, §4.7). |
 | `conv_uid` | The conversation (§2.5) |
 | `mailbox_tag` | The recipient's mailbox (§2.5). For an own-device note it is the sender's own mailbox. |
 | `hlc_ms` | A hybrid logical clock: `max(now_ms, last_hlc_ms + 1)` |
@@ -651,6 +651,33 @@ field, **alone** in a note (`p2p_only: true`):
 *Note:* a peer that doesn't know `username` may reject the whole profile body, because the field
 breaks the one-field rule (§4.5). That is why senders leave it out until it is assigned.
 
+### 4.7 Device announcements
+
+A device certificate (§2.2) or revocation (§2.3) is signed by the root, so it travels **in the
+clear**, in an envelope with no recipients:
+
+```json
+{ "v": 1, "id": "…", "kind": "cert", "conv_uid": "<root key, 64 hex>",
+  "mailbox_tag": "<the mailbox it is for, 64 hex>", "hlc_ms": 0, "random_id": 0,
+  "expires_at_ms": 0, "ciphertext": "<the 200-byte certificate, hex>" }
+```
+
+- `kind` is `cert` (the 200-byte certificate) or `revocation` (the 160-byte record).
+- `conv_uid` is the hex of the account's **root key**, not a conversation id.
+- `recipients` and `payload_nonce` are left out. The id (§4.1) is computed with an empty
+  `payload_nonce`.
+- A receiver checks the id, then verifies the record (§2.2 or §2.3) and checks that its root is
+  `conv_uid`. It keeps records of its own account and of its contacts, and ignores the rest.
+- A revocation of the receiving device itself is never applied from an announcement.
+
+**When a device announces itself:**
+- to its own relay mailbox (§9.2) at start and every 6 hours. Fetching devices do **not**
+  acknowledge announcements, so they stay for every device, and the relay drops them by age.
+- once to each approved contact, directly, so contacts can write to a device they have never seen.
+
+A device also learns another device of its own account from any envelope that device signed.
+Vector: `cert_announcement`.
+
 ## 5. Attachments
 
 ```
@@ -768,15 +795,44 @@ connection until that times out, and mail for it stalls.
 
 ### 7.1 Contacts
 
-A `p2p_sync` note goes to your own mailbox (every own device is a recipient):
+A `p2p_sync` note keeps the contact list the same on every device of the account:
 
 ```
-{ entries: [ {root_hex, display_name, contact_name, contact, blocked, approved,
-              certs_hex: [..], updated_ms} ],
-  archived: [ {chat_id, archived, updated_ms} ] }
+p2p_sync { entries: [ {root_hex, display_name, contact_name, contact, blocked, approved,
+                       certs_hex: [..] (≤ 8), updated_ms, declined_ms} ] }
 ```
 
-The newest `updated_ms` wins for each root, and for each chat.
+**Sealing.** An own-device note is an `edit` envelope with no `edit_target_id`, in the account's
+own conversation: `conv_uid` = DM conversation id of (root, root) (§2.5), `mailbox_tag` = the
+account's own mailbox. It is sealed to every known device of the account **and** to the
+**account-sync key**:
+
+```
+account_sync_x25519_secret = HKDF-SHA256(salt = none, ikm = root_seed,
+                                         info = "ImCloud-AccountSync-X25519-v1\0", 32 bytes)
+```
+
+Every device holds the root seed, so a device the others don't know yet (one just restored from
+the 24 words) can still open it. Vector: `keys.alice.account_sync_x25519_pub`.
+
+**Sending.** A device sends a snapshot of the approved and blocked people and its open requests
+when one of them changes, and again when the set of own devices changes (so a new device gets
+one sealed to it). It goes directly to the other devices and to the own relay mailbox.
+
+**Taking.** A receiver accepts a snapshot only when it was signed by a device of its own root. Per
+person, the newer `updated_ms` wins. An entry dated more than 10 minutes ahead is ignored.
+
+| Entry | Meaning on the receiving device |
+|---|---|
+| `blocked` | Block them. |
+| `approved` | Approved contact (no new accept is sent: the other device did that). |
+| `contact` only | A request this account sent; kept when the person is new here. |
+| none, with `declined_ms` | Their request was declined: remove it. |
+| none, when blocked here | Unblocked: remove them. |
+
+`contact_name` is the name the account gave them (empty: use `display_name`). The certificates
+are imported, so the device can write to the person at once. `archived` entries (chat archive
+marks) may be present; Lite ignores them.
 
 ### 7.2 History
 
@@ -804,6 +860,11 @@ fetch_blobs {blobs: [{sha256_hex, file_key_hex, file_name}] ≤ 32}  →
   unchanged. The receiver opens and verifies the envelope exactly as if it had been a recipient
   from the start.
 - **Blobs:** the answering device rebuilds them from its decrypted copy (§5).
+- **Which chats:** the DM conversations of approved contacts, by local chat id (§2.5), with every
+  envelope kept for them (messages, edits, deletes, reactions and notes).
+- **When (Lite):** a device dials each other device of its account soon after start and every 10
+  minutes; one that can't be reached is tried again after 2 minutes. An answer carries at most
+  about 12 MiB of envelopes; the rest comes with the next round.
 
 ### 7.3 Same-LAN direct path between own devices
 
@@ -932,9 +993,13 @@ agreed):
 ← mail {mailbox, items: [{seq, envelope}], next_seq}
 ```
 
+A device registers one more pass besides its contacts' (§9.1): its own root's,
+`pass_seed(root_seed, own root)`. Its other devices leave own-device notes (§7) with it.
+
 The owner opens each envelope like any other (§4.4) and acknowledges it in its next `fetch`
 (`wait` carries no `ack`, so a device sends `fetch` with the acks first, then waits). The relay
-then deletes it. A device registers again when its passes change, and once a day. The relay forgets a
+then deletes it. Two kinds are **not** acknowledged, because the mailbox is shared by all devices of
+the account: device announcements (§4.7), and what this device left there itself. A device registers again when its passes change, and once a day. The relay forgets a
 registration after 30 days without use. A frame the relay doesn't know is answered with
 `error {code: "unknown"}` and the session goes on.
 
@@ -1062,6 +1127,7 @@ HLC (§4.1) keeps a device's own envelopes in order even when its clock steps ba
 
 | Date | Change |
 |---|---|
+| 2026-12-11 | §4.7 device announcements (plaintext `cert` / `revocation` envelopes, `conv_uid` = root); §7.1 written out: own conversation, account-sync key, merge rules; §9.2 the own-root pass and what isn't acknowledged. §7.2 which chats and when. Checked against an ImCloud device restored from the same 24 words (it got the whole history from Lite). Vectors `cert_announcement`, `account_sync_x25519_pub`. |
 | 2026-12-11 | §4.5 read marks (`read_up_to_ms` compares with `hlc_ms`) and the notes new contacts send each other; §2.7.5 what Lite reads from the relays. |
 | 2026-12-11 | §6.4 pkarr publishes the home relay only; it finds contacts whose card has no device hint. |
 | 2026-12-11 | §3.2 pairing through relay slots step by step; §10 `/relay` URL path, mailbox and slot choice from the list. |

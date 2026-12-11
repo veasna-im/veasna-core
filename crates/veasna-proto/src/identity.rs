@@ -46,6 +46,19 @@ impl RootKey {
     }
 
     /// The seed as a 24-word BIP-39 English phrase (PROTOCOL §2.1).
+    /// The account-sync key (§7.1): an X25519 key every device of the account can derive from
+    /// the root seed, so a device restored from the 24 words can open own-device notes sealed
+    /// before it existed. Returned as device keys whose encryption half is that key (the signing
+    /// half is derived too, and never used to sign).
+    pub fn account_sync_keys(&self) -> DeviceKeys {
+        let seed = self.seed();
+        let mut enc = Zeroizing::new([0u8; 32]);
+        let _ = hkdf::Hkdf::<sha2::Sha256>::new(None, seed.as_ref())
+            .expand(b"ImCloud-AccountSync-X25519-v1\0", enc.as_mut());
+        let unused_sign = Zeroizing::new(sha256(&[b"veasna-account-sync-unused-sign\0", enc.as_ref()]));
+        DeviceKeys::from_secrets(&unused_sign, &enc)
+    }
+
     pub fn phrase(&self) -> Zeroizing<String> {
         seed_to_phrase(&self.seed())
     }

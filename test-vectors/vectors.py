@@ -96,6 +96,18 @@ def seal(kind, conv, mbox, hlc, rid, exp, sign_seed, cert_raw, body_json, cek, p
     return env, sig_input, sig
 
 
+# §4.7: a plaintext device announcement (no recipients, no nonce, conv_uid = root)
+def cert_announcement(root, cert_raw, t0):
+    conv, mbox, hlc = root.hex(), mailbox(root).hex(), t0
+    ct = cert_raw.hex()
+    env_id = H(b"imcloud-env-id-v1\0", bytes([1, 5]), conv.encode(), b"\0", mbox.encode(), b"\0",
+               be8(hlc), be8(0), be8(0), b"", b"\0", ct.encode()).hex()
+    env = {"v": 1, "id": env_id, "kind": "cert", "conv_uid": conv, "mailbox_tag": mbox, "hlc_ms": hlc,
+           "random_id": 0, "expires_at_ms": 0, "ciphertext": ct}
+    return {"_note": "PROTOCOL 4.7: Alice's device certificate announced to her own mailbox at T0", "id": env_id,
+            "json": json.dumps(env, separators=(",", ":"))}
+
+
 # §3.1
 def card_v1(name, certs, hints, signer_seed, issued):
     ext = b""
@@ -246,7 +258,8 @@ def main():
         "_note": "Inputs are fixed test keys. Never use them for anything else.",
         "keys": {
             "alice": {"root_seed": a_root.hex(), "root_pub": A.hex(), "device_sign_seed": a_sign.hex(),
-                      "device_sign_pub": ed_pub(a_sign).hex(), "device_enc_sk": a_enc.hex(), "device_enc_pub": x_pub(a_enc).hex()},
+                      "device_sign_pub": ed_pub(a_sign).hex(), "device_enc_sk": a_enc.hex(), "device_enc_pub": x_pub(a_enc).hex(),
+                      "account_sync_x25519_pub": x_pub(hkdf(None, a_root, b"ImCloud-AccountSync-X25519-v1\0")).hex()},
             "bob": {"root_seed": b_root.hex(), "root_pub": B.hex(), "device_sign_seed": b_sign.hex(),
                     "device_sign_pub": ed_pub(b_sign).hex(), "device_enc_sk": b_enc.hex(), "device_enc_pub": x_pub(b_enc).hex()},
         },
@@ -297,6 +310,7 @@ def main():
             "need": json_frame({"t": "need", "blobs": [H(empty).hex()]}).hex(),
             "blob_empty_file": blob_frame(empty).hex(),
         },
+        "cert_announcement": cert_announcement(A, a_cert, T0),
     }
     print(json.dumps(out, indent=2))
 

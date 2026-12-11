@@ -249,6 +249,7 @@ impl Node {
         }
         tokio::spawn(Self::relay_list_loop(node.clone(), cfg.relay_list_urls.clone()));
         tokio::spawn(Self::reputation_loop(node.clone()));
+        tokio::spawn(Self::history_loop(node.clone()));
         if cfg.beacon {
             match beacon_socket() {
                 Ok(sock) => {
@@ -493,6 +494,10 @@ impl Node {
         .await?;
         let envelopes = match timed(read_msg(&mut recv)).await? {
             Message::Push { envelopes } => envelopes,
+            // History sync, only between devices of one account (§7.2).
+            Message::SyncOffer { chats, since_ms } if cert.user_root_pub == self.core().root() => {
+                return self.serve_sync(&cert, send, recv, chats, since_ms).await;
+            }
             _ => return Err(NetError::Protocol("expected push".into())),
         };
         let mut accepted = 0u32;
@@ -572,6 +577,12 @@ impl Node {
                     self.mail_wake.notify_waiters();
                 }
             }
+            if let Err(e) = self.core().announce_self(now_ms()) {
+                tracing::debug!("announce this device: {e}");
+            }
+            if let Err(e) = self.core().sync_contacts(now_ms()) {
+                tracing::debug!("contact snapshot: {e}");
+            }
             let due = self.core().due(now_ms()).unwrap_or_default();
             let mut tasks = Vec::new();
             for out in due {
@@ -599,6 +610,7 @@ impl Node {
             for t in tasks {
                 let _ = t.await;
             }
+            self.put_own_mail().await;
             let mail = self.core().due_for_mailbox(now_ms()).unwrap_or_default();
             for out in mail {
                 let ids: Vec<String> = out.envelopes.iter().map(|e| e.id.clone()).collect();
@@ -726,6 +738,186 @@ impl Node {
         let _ = send.finish();
         conn.close(0u32.into(), b"done");
         result
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // History between own devices (PROTOCOL §7.2)
+
+    /// The answering side: sync_reply, then sync_wanted → ack and fetch_blobs → blobs, until the
+    /// dialer closes the stream.
+    async fn serve_sync(
+        &self,
+        peer: &DeviceCert,
+        mut send: SendStream,
+        mut recv: RecvStream,
+        chats: Vec<frames::SyncChat>,
+        since_ms: i64,
+    ) -> NetResult<()> {
+        let (give, want) =
+            self.core().sync_answer(&chats, since_ms, peer).map_err(|e| NetError::Protocol(e.to_string()))?;
+        tracing::debug!(
+            "history for {}: giving {}, wanting {}",
+            hex::encode(&peer.device_sign_pub[..4]),
+            give.len(),
+            want.len()
+        );
+        write_msg(&mut send, &Message::SyncReply { envelopes: give, want }).await?;
+        loop {
+            let msg = match tokio::time::timeout(Duration::from_secs(60), read_msg(&mut recv)).await {
+                Ok(Ok(m)) => m,
+                // The dialer is done (or gone).
+                _ => break,
+            };
+            match msg {
+                Message::SyncWanted { envelopes } => {
+                    let (n, events) = self.core().take_history(&envelopes, now_ms());
+                    write_msg(&mut send, &Message::Ack { accepted: n }).await?;
+                    for ev in events {
+                        let _ = self.events.send(ev);
+                    }
+                }
+                Message::FetchBlobs { blobs } => {
+                    for w in blobs.iter().take(frames::MAX_FETCH_BLOBS) {
+                        let data = self.core().blob(&w.sha256_hex).ok().flatten();
+                        if let Some(data) = data {
+                            let frame =
+                                frames::encode_blob(&data).map_err(|e| NetError::Protocol(e.to_string()))?;
+                            blob_timed(async { send.write_all(&frame).await.map_err(io) }).await?;
+                        }
+                    }
+                    write_msg(&mut send, &Message::BlobsDone).await?;
+                }
+                _ => break,
+            }
+        }
+        let _ = send.finish();
+        let _ = tokio::time::timeout(Duration::from_secs(5), send.stopped()).await;
+        Ok(())
+    }
+
+    /// The dialing side of a history sync with another device of ours. Returns how many
+    /// envelopes and files arrived.
+    pub async fn sync_history(&self, device: &PublicKey) -> NetResult<(u32, u32)> {
+        let me = self.core().root();
+        let target = self.dial_addr(device)?;
+        let conn = tokio::time::timeout(DIAL_TIMEOUT, self.endpoint.connect(target, ALPN))
+            .await
+            .map_err(|_| NetError::Timeout)?
+            .map_err(|e| NetError::Connect(e.to_string()))?;
+        let (mut send, mut recv) = conn.open_bi().await.map_err(io)?;
+        let (cert_hex, my_list, chats) = {
+            let c = self.core();
+            (
+                hex::encode(c.cert().to_bytes()),
+                c.signed_relay_list().ok().flatten().unwrap_or_default(),
+                c.sync_offer(0).map_err(|e| NetError::Protocol(e.to_string()))?,
+            )
+        };
+        write_msg(
+            &mut send,
+            &Message::Hello {
+                v: 1,
+                cert_hex,
+                relay_list: my_list,
+                app: self.app.clone(),
+                hint: self.my_hint(),
+            },
+        )
+        .await?;
+        write_msg(&mut send, &Message::SyncOffer { chats, since_ms: 0 }).await?;
+        let peer = timed(async {
+            match read_msg(&mut recv).await? {
+                Message::HelloOk { cert_hex, relay_list, hint, .. } => {
+                    self.take_relay_list(&relay_list);
+                    let c = DeviceCert::verify_hex(&cert_hex, now_ms(), &[])
+                        .map_err(|e| NetError::Protocol(e.to_string()))?;
+                    if c.device_sign_pub != *device
+                        || c.user_root_pub != me
+                        || conn.remote_id().as_bytes() != device
+                    {
+                        return Err(NetError::Protocol("not one of our devices".into()));
+                    }
+                    self.note_hint(device, hint.as_ref());
+                    Ok(c)
+                }
+                Message::Refused { reason } => Err(NetError::Refused(reason)),
+                _ => Err(NetError::Protocol("unexpected reply".into())),
+            }
+        })
+        .await?;
+        let (envelopes, want) = match blob_timed(read_msg(&mut recv)).await? {
+            Message::SyncReply { envelopes, want } => (envelopes, want),
+            _ => return Err(NetError::Protocol("expected sync_reply".into())),
+        };
+        let (got, events) = self.core().take_history(&envelopes, now_ms());
+        for ev in events {
+            let _ = self.events.send(ev);
+        }
+        let give = self.core().sync_give(&want, &peer).map_err(|e| NetError::Protocol(e.to_string()))?;
+        if !give.is_empty() {
+            write_msg(&mut send, &Message::SyncWanted { envelopes: give }).await?;
+            let _ = timed(read_msg(&mut recv)).await?;
+        }
+        let missing = self.core().missing_blobs().unwrap_or_default();
+        let mut files = 0;
+        if !missing.is_empty() {
+            write_msg(&mut send, &Message::FetchBlobs { blobs: missing }).await?;
+            loop {
+                match blob_timed(read_frame(&mut recv)).await {
+                    Ok(Frame::Json(Message::BlobsDone)) => break,
+                    Ok(Frame::Blob { sha256, bytes }) => {
+                        let ready = self.core().store_blob(&hex::encode(sha256), &bytes, now_ms());
+                        if let Ok(ready) = ready {
+                            files += 1;
+                            for ev in ready {
+                                let _ = self.events.send(ev);
+                            }
+                        }
+                    }
+                    // An app that doesn't do fetch_blobs answers nothing (§7.2).
+                    _ => break,
+                }
+            }
+        }
+        let _ = send.finish();
+        conn.close(0u32.into(), b"done");
+        Ok((got, files))
+    }
+
+    /// Keeps history in step with the account's other devices: each one at start, and every 10
+    /// minutes while it can be reached.
+    async fn history_loop(self: Arc<Self>) {
+        let mut last: HashMap<PublicKey, std::time::Instant> = HashMap::new();
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        loop {
+            let (devices, me) = {
+                let c = self.core();
+                (c.devices_of(&c.root(), now_ms()).unwrap_or_default(), c.cert().device_sign_pub)
+            };
+            for d in devices.iter().filter(|d| d.device_sign_pub != me) {
+                if last.get(&d.device_sign_pub).is_some_and(|t| t.elapsed() < Duration::from_secs(600)) {
+                    continue;
+                }
+                match self.sync_history(&d.device_sign_pub).await {
+                    Ok((n, f)) => {
+                        tracing::debug!(
+                            "history with {}: {n} new, {f} files",
+                            hex::encode(&d.device_sign_pub[..4])
+                        );
+                        last.insert(d.device_sign_pub, std::time::Instant::now());
+                    }
+                    Err(e) => {
+                        tracing::debug!("history with {}: {e}", hex::encode(&d.device_sign_pub[..4]));
+                        // Not reachable now: try again in 2 minutes, not every round.
+                        let retry = std::time::Instant::now().checked_sub(Duration::from_secs(480));
+                        if let Some(t) = retry {
+                            last.insert(d.device_sign_pub, t);
+                        }
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        }
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1131,6 +1323,27 @@ impl Node {
         }
     }
 
+    /// Leaves what this device made for its other devices in its own relay mailbox (§7, §9.2).
+    async fn put_own_mail(&self) {
+        let out = {
+            let core = self.core();
+            let envelopes = core.own_mail_due().unwrap_or_default();
+            let mailboxes = core.own_mailboxes().unwrap_or_default();
+            if envelopes.is_empty() || mailboxes.is_empty() {
+                return;
+            }
+            crate::MailOut { root: core.root(), mailboxes, pass_seed: core.own_pass_seed(), envelopes }
+        };
+        match self.put_mail(&out).await {
+            Ok(done) if !done.is_empty() => {
+                tracing::debug!("{} envelopes left in our own mailbox", done.len());
+                let _ = self.core().own_mailed(&done, now_ms());
+            }
+            Ok(_) => {}
+            Err(e) => tracing::debug!("own mailbox put: {e}"),
+        }
+    }
+
     /// Leaves envelopes in one of a contact's mailboxes (§9.4). Returns the ids now held there.
     async fn put_mail(&self, out: &crate::MailOut) -> NetResult<Vec<String>> {
         let mut last = NetError::Refused("no mailbox".into());
@@ -1276,10 +1489,21 @@ impl Node {
             };
             if !items.is_empty() {
                 self.take_mail(&items);
+                // Not acknowledged, so they stay for our other devices: certificate
+                // announcements (they expire on the relay) and what this device left there.
+                let core = self.core();
                 ack = items
                     .iter()
+                    .filter(|i| {
+                        !matches!(
+                            i.envelope.get("kind").and_then(|v| v.as_str()),
+                            Some("cert" | "revocation")
+                        )
+                    })
                     .filter_map(|i| i.envelope.get("id").and_then(|v| v.as_str()).map(String::from))
+                    .filter(|id| !core.is_own_mail(id).unwrap_or(false))
                     .collect();
+                drop(core);
             }
             if next_seq > since {
                 let _ = self.core().set_mail_seq(&key, next_seq);
@@ -1297,8 +1521,12 @@ impl Node {
             let mut core = self.core();
             let me = core.root();
             for item in items {
-                let Ok(env) = veasna_proto::envelope::Envelope::from_json(&item.envelope.to_string()) else {
-                    continue;
+                let env = match veasna_proto::envelope::Envelope::from_json(&item.envelope.to_string()) {
+                    Ok(env) => env,
+                    Err(e) => {
+                        tracing::debug!("mail item {} unreadable: {e}", item.seq);
+                        continue;
+                    }
                 };
                 match core.receive(&env, now) {
                     Ok(Event::Duplicate) => {}

@@ -4,6 +4,7 @@ Plain-language notes for people who use or build on veasna-core. Newest first.
 
 ## Unreleased
 
+- Own devices: a device announces its certificate in the own relay mailbox and to contacts (§4.7), devices of one account learn each other, and contacts, approvals and blocks follow the account (§7.1), sealed also to the account-sync key so a device restored from the 24 words gets them. History and files follow too (§7.2): own devices offer what they hold and fetch what they lack, at start and every 10 minutes. Works with ImCloud devices on the same account. `veasna-cli devices`.
 - `veasna-cli`: `read N`, `profile NAME [PIC|-]` and `whois N`, and it shows read ticks and profile changes. Checked with an ImCloud device: pictures both ways, and read ticks both ways.
 - Read ticks: `mark_read` tells a contact you read their messages, and their app shows ✓✓ on yours; unread counts per contact. Profiles: set your name and picture (`set_profile`); contacts get them, and `avatar` opens theirs. Badges and reputation: honour certificates and relay-signed score stamps are checked and kept, fetched from the relays for you and your contacts (`refresh_reputation`, `rep` in `veasna-cli`), and shown in `person`.
 - Devices are found by key through the relays' address services (pkarr), and publish their home relay there (never their addresses). Contacts whose card has no address hint, such as an ImCloud card that names only a Mini LAN Agent, are now reached.

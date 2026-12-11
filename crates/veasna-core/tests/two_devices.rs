@@ -276,7 +276,7 @@ fn approved_contacts_learn_each_others_mailbox_and_pass() {
     a.set_own_mailboxes(&[addr(1)], T0).expect("a");
     b.set_own_mailboxes(&[addr(2), addr(3), addr(4)], T0).expect("b");
     assert_eq!(b.own_mailboxes().expect("m").len(), 2, "at most 2");
-    assert!(a.own_passes().expect("p").is_empty(), "no contacts, no passes");
+    assert_eq!(a.own_passes().expect("p").len(), 1, "no contacts: only the pass our own devices use");
     a.add_contact(&b.card_link("", &[], T0).expect("l"), "", T0).expect("add");
     carry(&mut a, &mut b, T0 + 1);
     assert!(a.contact_mailboxes(&b.root()).expect("q").is_none(), "nothing before approval");
@@ -286,11 +286,9 @@ fn approved_contacts_learn_each_others_mailbox_and_pass() {
 
     let (list, seed) = a.contact_mailboxes(&b.root()).expect("q").expect("Bob's mailboxes");
     assert_eq!(list, vec![addr(2), addr(3)]);
-    assert_eq!(
-        b.own_passes().expect("p"),
-        vec![hex::encode(pass_public(&seed))],
-        "Bob registers the pass he gave"
-    );
+    let passes = b.own_passes().expect("p");
+    assert_eq!(passes.len(), 2);
+    assert_eq!(passes[1], hex::encode(pass_public(&seed)), "Bob registers the pass he gave");
     assert!(b.contact_mailboxes(&a.root()).expect("q").is_some());
 
     // A direct push fails once: the message goes to Bob's mailbox, and stops waiting for his device.

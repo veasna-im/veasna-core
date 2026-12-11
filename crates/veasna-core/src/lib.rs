@@ -8,13 +8,16 @@
 //! Time is always passed in (`now_ms`), so the engine is deterministic under test.
 
 mod error;
+mod history;
 pub mod loopback;
 pub mod net;
+mod own;
 mod people;
 pub mod relays;
 mod store;
 
 pub use error::{Error, Result};
+pub use own::OwnDevice;
 pub use people::{AvatarChange, Person, Reputation};
 pub use store::Store;
 
@@ -168,6 +171,12 @@ pub enum Event {
     BadgesChanged {
         root_hex: String,
     },
+    /// Contacts changed on another device of this account (§7.1).
+    ContactsChanged,
+    /// A device of this account or of a contact was added or revoked (§4.7).
+    DevicesChanged {
+        root_hex: String,
+    },
 }
 
 /// Envelopes waiting for one device.
@@ -258,6 +267,11 @@ impl Core {
     /// The account's 24 words. Show them only when the user asks to back up.
     pub fn phrase(&self) -> Zeroizing<String> {
         self.root.phrase()
+    }
+
+    /// The account-sync key (§7.1), derived from the root seed.
+    fn sync_keys(&self) -> DeviceKeys {
+        self.root.account_sync_keys()
     }
 
     /// Who this account is.
@@ -375,9 +389,9 @@ impl Core {
     ) -> Result<()> {
         let conv = dm_conv_uid(&self.root(), root);
         self.store.db.execute(
-            "INSERT INTO contacts (root, conv, name, state, note, updated_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO contacts (root, conv, name, state, note, updated_ms, sync_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
              ON CONFLICT(root) DO UPDATE SET name = CASE WHEN ?3 = '' THEN name ELSE ?3 END,
-                 state = ?4, note = ?5, updated_ms = ?6",
+                 state = ?4, note = ?5, updated_ms = ?6, sync_ms = ?6",
             params![&root[..], &conv[..], name.unwrap_or(""), state.as_str(), note, now_ms],
         )?;
         Ok(())
@@ -636,8 +650,16 @@ impl Core {
         if known.is_some() {
             return Ok(Event::Duplicate);
         }
+        if env.recipients.is_empty() && matches!(env.kind.as_str(), "cert" | "revocation") {
+            return self.take_announcement(env, now_ms);
+        }
         // Revocations of the sender's root are checked inside open, once we know the root.
-        let opened = env.open(&self.dev, now_ms, &[])?;
+        let opened = match env.open(&self.dev, now_ms, &[]) {
+            // Own-device notes are also sealed to the account-sync key (§7.1), so a device that
+            // its other devices don't know yet can still open them.
+            Err(veasna_proto::Error::NotForThisDevice) => env.open(&self.sync_keys(), now_ms, &[])?,
+            r => r?,
+        };
         let sender = opened.sender_cert.user_root_pub;
         if !self.revocations(&sender)?.iter().all(|r| !r.revokes(&opened.sender_cert)) {
             return Err(veasna_proto::Error::Revoked.into());
@@ -652,9 +674,20 @@ impl Core {
                     .unwrap_or_default();
             tracing::trace!("envelope {} kind {:?} body fields {keys:?}", env.id, opened.kind);
         }
+        // A note in our own conversation, from another device of ours (§7).
+        if sender == me && opened.conv_uid == dm_conv_uid(&me, &me) {
+            let new_device = self.known_device(&opened.sender_cert.device_sign_pub, now_ms)?.is_none();
+            self.store_cert(&opened.sender_cert)?;
+            self.store.db.execute(
+                "INSERT OR IGNORE INTO envelopes (env_id, conv, hlc_ms, json) VALUES (?1, ?2, ?3, ?4)",
+                params![env.id, &opened.conv_uid[..], opened.hlc_ms, env.to_json()],
+            )?;
+            return self.take_own_note(&body, new_device, now_ms);
+        }
         // Which conversation partner this is about.
         let peer = if sender == me {
-            self.peer_of_conv(&opened.conv_uid)?.ok_or(Error::NotAllowed)?
+            let known = self.peer_of_conv(&opened.conv_uid)?;
+            known.ok_or(Error::NotAllowed)?
         } else {
             if opened.conv_uid != dm_conv_uid(&me, &sender) {
                 return Err(Error::NotAllowed);
@@ -1190,10 +1223,11 @@ impl Core {
     /// The public halves of the passes of every approved contact: what a mailbox registration
     /// lists (§9.2).
     pub fn own_passes(&self) -> Result<Vec<String>> {
-        Ok(self
-            .approved_roots()?
-            .iter()
-            .map(|r| hex::encode(mailbox::pass_public(&mailbox::pass_seed(&self.root, r))))
+        // Our own root's pass first: our other devices leave notes with it (§9.2).
+        let me = self.root();
+        Ok(std::iter::once(me)
+            .chain(self.approved_roots()?)
+            .map(|r| hex::encode(mailbox::pass_public(&mailbox::pass_seed(&self.root, &r))))
             .collect())
     }
 

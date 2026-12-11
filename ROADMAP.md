@@ -50,7 +50,7 @@ and across the internet through a public veasna-relay.
 ## M3 — Multi-device and offline
 
 - [ ] §8 device linking (finalise the spec, then the code and its vectors)
-- [ ] §7 own-device sync, for contacts and history
+- [x] §7 own-device sync: devices find each other (§4.7), contacts (§7.1) and history with files (§7.2)
 - [x] §9 relay mailbox: passes, register, put, fetch (relays from the signed relay list still to wire; for now `--mailbox`)
 - [x] Read receipts (`read_up_to_ms`; delivery reports are sent since M2)
 - [x] Profiles: name and picture (§4.6), honour badges and score stamps shown for contacts
