@@ -4,6 +4,7 @@ Plain-language notes for people who use or build on veasna-core. Newest first.
 
 ## Unreleased
 
+- Pairing codes: two devices swap contact cards with an 8-digit code, and pair with ImCloud apps too.
 - Contact cards (both layouts) and contact links, and the frame codec of the direct transport, with new test vectors that an existing app also reads.
 - First code: the `veasna-proto` crate checks keys, device certificates, revocations, the 24-word phrase, envelopes, file encryption, the relay list, the LAN beacon and honour badges against the test vectors. It builds for WebAssembly too.
 - CI runs formatting, lints, tests, the WebAssembly build, the spec vectors, the leak check and `cargo deny` on every pull request.
