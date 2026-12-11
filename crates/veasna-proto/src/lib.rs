@@ -8,6 +8,7 @@
 
 pub mod beacon;
 pub mod blob;
+pub mod body;
 pub mod card;
 pub mod envelope;
 mod error;

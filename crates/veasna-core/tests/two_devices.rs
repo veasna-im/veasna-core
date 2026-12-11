@@ -1,0 +1,144 @@
+//! Two accounts talk with envelopes carried by hand: the engine without a network.
+
+use veasna_core::{ContactState, Core, Error, Event, Store};
+
+const T0: i64 = 1_767_225_600_000;
+
+fn core(name: &str) -> Core {
+    Core::create(Store::open(":memory:", &[7; 32]).expect("store"), name, T0).expect("account")
+}
+
+/// Delivers everything due from `from` to `to`; returns the events.
+fn carry(from: &mut Core, to: &mut Core, now: i64) -> Vec<Event> {
+    let mut events = Vec::new();
+    for o in from.due(now).expect("due") {
+        let mut ids = Vec::new();
+        for e in &o.envelopes {
+            if o.device_sign_pub == to.cert().device_sign_pub {
+                events.push(to.receive(e, now).expect("receive"));
+                ids.push(e.id.clone());
+            }
+        }
+        from.delivered(&o.device_sign_pub, &ids).expect("delivered");
+    }
+    events
+}
+
+#[test]
+fn add_accept_chat_edit_react_delete() {
+    let (mut a, mut b) = (core("Alice"), core("Bob"));
+    let link = b.card_link("https://relay.example.org/", &[], T0).expect("link");
+    let b_root = a.add_contact(&link, "Hi, it's Alice", T0).expect("add");
+    assert_eq!(b_root, b.root());
+    assert_eq!(
+        a.send_text(&b_root, "too early", None, T0).err().map(|e| e.to_string()),
+        Some(Error::NotAContact.to_string())
+    );
+
+    let ev = carry(&mut a, &mut b, T0 + 1);
+    assert!(
+        matches!(&ev[..], [Event::ContactRequest { name, note, .. }] if name == "Alice" && note == "Hi, it's Alice")
+    );
+    assert_eq!(b.contacts().expect("c")[0].state, ContactState::RequestedIn);
+    b.accept_contact(&a.root(), T0 + 2).expect("accept");
+    let ev = carry(&mut b, &mut a, T0 + 3);
+    assert!(matches!(&ev[..], [Event::ContactAccepted { .. }]));
+    assert_eq!(a.contacts().expect("c")[0].state, ContactState::Approved);
+    assert_eq!(a.contacts().expect("c")[0].safety_number, b.contacts().expect("c")[0].safety_number);
+
+    let m = a.send_text(&b_root, "Hello Bob", None, T0 + 4).expect("send");
+    assert!(!m.delivered);
+    let ev = carry(&mut a, &mut b, T0 + 5);
+    assert!(matches!(&ev[..], [Event::MessageAdded { .. }]));
+    assert!(a.messages(&b_root, 10).expect("m")[0].delivered);
+    let got = b.messages(&a.root(), 10).expect("m");
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].text, "Hello Bob");
+    assert!(!got[0].outgoing);
+
+    b.send_text(&a.root(), "Hi Alice", Some(got[0].random_id), T0 + 6).expect("reply");
+    b.react(&a.root(), &got[0].env_id, "👍", T0 + 7).expect("react");
+    carry(&mut b, &mut a, T0 + 8);
+    let mine = a.messages(&b_root, 10).expect("m");
+    assert_eq!(mine.len(), 2);
+    assert_eq!(mine[0].reactions, vec![("👍".to_string(), hex::encode(b.root()))]);
+    assert_eq!(mine[1].reply_to_id, Some(mine[0].random_id));
+
+    a.edit_text(&b_root, &m.env_id, "Hello, Bob!", T0 + 9).expect("edit");
+    carry(&mut a, &mut b, T0 + 10);
+    let got = b.messages(&a.root(), 10).expect("m");
+    assert_eq!((got[0].text.as_str(), got[0].edited), ("Hello, Bob!", true));
+    // Bob cannot edit Alice's message.
+    b.edit_text(&a.root(), &m.env_id, "forged", T0 + 11).expect("sent");
+    carry(&mut b, &mut a, T0 + 12);
+    assert_eq!(a.messages(&b_root, 10).expect("m")[0].text, "Hello, Bob!");
+
+    a.delete_message(&b_root, &m.env_id, T0 + 13).expect("delete");
+    carry(&mut a, &mut b, T0 + 14);
+    assert!(b.messages(&a.root(), 10).expect("m")[0].deleted);
+}
+
+#[test]
+fn duplicates_strangers_and_blocking() {
+    let (mut a, mut b, mut c) = (core("Alice"), core("Bob"), core("Carol"));
+    a.add_contact(&b.card_link("", &[], T0).expect("l"), "", T0).expect("add");
+    let due = a.due(T0).expect("due");
+    let env = due[0].envelopes[0].clone();
+    assert!(matches!(b.receive(&env, T0).expect("r"), Event::ContactRequest { .. }));
+    assert_eq!(b.receive(&env, T0).expect("r"), Event::Duplicate);
+
+    // Carol is a stranger to Bob: only a contact request gets through. She blocks nothing yet.
+    c.add_contact(&b.card_link("", &[], T0).expect("l"), "", T0).expect("add");
+    b.block(&c.root(), T0).expect("block");
+    let env = c.due(T0).expect("due")[0].envelopes[0].clone();
+    assert!(matches!(b.receive(&env, T0), Err(Error::Blocked)));
+}
+
+#[test]
+fn crossing_requests_approve_both() {
+    let (mut a, mut b) = (core("Alice"), core("Bob"));
+    a.add_contact(&b.card_link("", &[], T0).expect("l"), "", T0).expect("add");
+    b.add_contact(&a.card_link("", &[], T0).expect("l"), "", T0).expect("add");
+    carry(&mut a, &mut b, T0 + 1);
+    carry(&mut b, &mut a, T0 + 2);
+    assert_eq!(a.contacts().expect("c")[0].state, ContactState::Approved);
+    assert_eq!(b.contacts().expect("c")[0].state, ContactState::Approved);
+    assert!(a.send_text(&b.root(), "works", None, T0 + 3).is_ok());
+}
+
+#[test]
+fn persists_and_restores() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("a.db");
+    let path = path.to_str().expect("utf8");
+    let phrase;
+    let root;
+    {
+        let a = Core::create(Store::open(path, &[9; 32]).expect("s"), "Alice", T0).expect("a");
+        phrase = a.phrase().to_string();
+        root = a.root();
+    }
+    assert!(Store::open(path, &[8; 32]).is_err(), "wrong key");
+    let a = Core::load(Store::open(path, &[9; 32]).expect("s")).expect("load");
+    assert_eq!(a.root(), root);
+    let r =
+        Core::restore(Store::open(":memory:", &[1; 32]).expect("s"), &phrase, "Alice", T0).expect("restore");
+    assert_eq!(r.root(), root);
+    assert_ne!(r.cert().device_sign_pub, a.cert().device_sign_pub, "a restored device gets its own keys");
+}
+
+#[test]
+fn retry_backs_off() {
+    let (mut a, b) = (core("Alice"), core("Bob"));
+    a.add_contact(&b.card_link("", &[], T0).expect("l"), "", T0).expect("add");
+    let o = &a.due(T0).expect("due")[0];
+    let ids: Vec<String> = o.envelopes.iter().map(|e| e.id.clone()).collect();
+    let dev = o.device_sign_pub;
+    a.retry_later(&dev, &ids, T0).expect("retry");
+    assert!(a.due(T0 + 1000).expect("due").is_empty());
+    assert_eq!(a.due(T0 + 5000).expect("due").len(), 1);
+    a.retry_later(&dev, &ids, T0).expect("retry");
+    assert!(a.due(T0 + 9000).expect("due").is_empty());
+    a.wake(&dev).expect("wake");
+    assert_eq!(a.due(T0).expect("due").len(), 1);
+}

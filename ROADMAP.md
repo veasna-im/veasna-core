@@ -30,10 +30,11 @@ frame decoder has run for an hour without a crash.
 
 ## M2 — Two devices talk (`veasna-cli`)
 
-- [ ] SQLCipher store and migrations
+- [x] SQLCipher store and migrations
+- [x] Engine without a network: account (create, restore from 24 words), contacts, messages, edits, deletes, reactions, outbox with back-off
 - [ ] iroh endpoint, `hello` and `push`
 - [ ] LAN beacon
-- [ ] Contact request and accept
+- [x] Contact request and accept (crossing requests approve both sides)
 - [ ] Outbox and delivery loop
 - [ ] Loopback test account: the "Add Loopback Test" offer and the Jassica switches ([docs/features/loopback-test.md](docs/features/loopback-test.md))
 
