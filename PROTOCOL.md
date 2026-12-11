@@ -490,6 +490,8 @@ Both are carried by an `edit` envelope with **no** `edit_target_id` (§4.5):
 
 A receiver keeps at most **one** pending request for each sender root. It answers `need` with no
 blobs for a sender it has not approved (§6.2), and it drops requests from roots the user blocked.
+A `contact_request` from a root that is already approved gets a fresh `contact_accept`: the
+sender still thinks its request is waiting (for example both sides added each other's card).
 
 ## 4. Envelopes
 
@@ -588,7 +590,7 @@ The body is JSON. Unknown fields MUST be ignored. Fields Lite v0.1 sends or read
 | `mailbox_helper` | §9.3 | note | Where my offline mail waits |
 | `net_hint` | object | note to own mailbox, own devices only | Same-LAN path (§7.3) |
 | `honour_certs` | [cert hex] | note | Honour badges (§2.6) |
-| `delivery_report` | `{device, items:[{env_id, random_id, via, at_ms}]}` | note | "These reached this device". At most 200 items. |
+| `delivery_report` | `{device, items:[{env_id, random_id, via, at_ms}]}` | note | "These reached this device". At most 200 items. `device` is the device's name in plain words, `via` the route in plain words (`"direct P2P"`), `at_ms` the receiver's clock; never an address. A receiver sends one for the messages of each push it takes from a contact; apps show the sender's "delivered" tick from it. |
 
 A **note** is an `edit` envelope with no `edit_target_id`. Notes carry control data that older
 apps can safely ignore.
@@ -730,7 +732,7 @@ clock skew. Vector: `beacon`.
 
 ### 6.4 Finding a device
 
-Try these in order: a fresh `hint` from an earlier `hello`, then the LAN beacon, then device hints
+Try these in order: the address a device last dialed you from, a fresh `hint` from an earlier `hello`, then the LAN beacon, then device hints
 from the contact card, then a pkarr lookup at relays with the `dns` feature. A device publishes
 its home relay through pkarr and holds a connection to that home relay. *Note:* iroh closes an
 idle connection to a non-home relay after 60 s. Keep connections that you reuse warm.
@@ -993,6 +995,7 @@ HLC (§4.1) keeps a device's own envelopes in order even when its clock steps ba
 
 | Date | Change |
 |---|---|
+| 2026-12-11 | §3.3 a request from an approved root is answered with a fresh accept; §6.4 dial back the address a device dialed in from; §4.5 `delivery_report` fields explained. Found by the first Lite ↔ ImCloud P2P test. |
 | 2026-12-11 | §3.1 card vectors (`cards`). |
 | 2026-12-11 | §6.2 / §7.2 frame fields written out exactly: the blob frame carries the hash as 64 hex characters (not 32 bytes), `relay_list` is a JSON string, `ack.accepted` is a count, the dialer pipelines `hello` + `push`; `frames` vector. §2.6: removed a leftover sentence (the newest certificate decides, not the OR of all). |
 | 2026-12-10 | §7.3 same-LAN direct path between own devices (`net_hint`), and the privacy rule for private addresses in cards and hints. |

@@ -142,3 +142,56 @@ fn retry_backs_off() {
     a.wake(&dev).expect("wake");
     assert_eq!(a.due(T0).expect("due").len(), 1);
 }
+
+/// Drops everything due from `from` (a lost push).
+fn lose(from: &mut Core, now: i64) {
+    for o in from.due(now).expect("due") {
+        let ids: Vec<String> = o.envelopes.iter().map(|e| e.id.clone()).collect();
+        from.delivered(&o.device_sign_pub, &ids).expect("delivered");
+    }
+}
+
+#[test]
+fn a_repeated_request_gets_a_fresh_accept() {
+    // PROTOCOL §3.3: Bob approved Alice, but his accept was lost; she asks again.
+    let (mut a, mut b) = (core("Alice"), core("Bob"));
+    let link = b.card_link("", &[], T0).expect("link");
+    let b_root = a.add_contact(&link, "hi", T0).expect("add");
+    carry(&mut a, &mut b, T0 + 1);
+    b.accept_contact(&a.root(), T0 + 2).expect("accept");
+    lose(&mut b, T0 + 3);
+    assert_eq!(a.contacts().expect("c")[0].state, ContactState::RequestedOut);
+
+    a.add_contact(&link, "hi again", T0 + 4).expect("ask again");
+    let ev = carry(&mut a, &mut b, T0 + 5);
+    assert!(matches!(&ev[..], [Event::Ignored]), "{ev:?}");
+    let ev = carry(&mut b, &mut a, T0 + 6);
+    assert!(matches!(&ev[..], [Event::ContactAccepted { .. }]), "{ev:?}");
+    assert_eq!(a.contacts().expect("c")[0].state, ContactState::Approved);
+    assert!(a.send_text(&b_root, "now it works", None, T0 + 7).is_ok());
+}
+
+#[test]
+fn delivery_reports_are_notes_for_approved_contacts_only() {
+    let (mut a, mut b) = (core("Alice"), core("Bob"));
+    let link = b.card_link("", &[], T0).expect("link");
+    let b_root = a.add_contact(&link, "", T0).expect("add");
+    assert!(b.report_delivered(&a.root(), &[("x".into(), 1)], "direct P2P", "Bob's laptop", T0).is_err());
+    carry(&mut a, &mut b, T0 + 1);
+    b.accept_contact(&a.root(), T0 + 2).expect("accept");
+    carry(&mut b, &mut a, T0 + 3);
+
+    a.send_text(&b_root, "Hello", None, T0 + 4).expect("send");
+    let due = a.due(T0 + 5).expect("due");
+    let env = due[0].envelopes[0].clone();
+    carry(&mut a, &mut b, T0 + 5);
+    // 250 items go as two notes (at most 200 in each); an older app shows them as nothing.
+    let items: Vec<(String, i64)> = (0..250).map(|i| (format!("{i}"), i)).collect();
+    b.report_delivered(&a.root(), &items, "direct P2P", "Bob's laptop", T0 + 6).expect("report");
+    b.report_delivered(&a.root(), &[(env.id.clone(), env.random_id)], "direct P2P", "Bob's laptop", T0 + 7)
+        .expect("report");
+    let ev = carry(&mut b, &mut a, T0 + 8);
+    assert_eq!(ev.len(), 3);
+    assert!(ev.iter().all(|e| matches!(e, Event::Ignored)), "{ev:?}");
+    assert_eq!(a.messages(&b_root, 10).expect("m").len(), 1);
+}

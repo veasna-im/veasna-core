@@ -19,12 +19,16 @@ async fn node(name: &str) -> std::sync::Arc<Node> {
 }
 
 fn link_up(a: &Node, b: &Node) {
-    for (from, to) in [(a, b), (b, a)] {
-        let dev = to.core().cert().device_sign_pub;
-        for s in to.bound_sockets() {
-            let s = std::net::SocketAddr::new([127, 0, 0, 1].into(), s.port());
-            from.add_addr(&dev, iroh::TransportAddr::Ip(s));
-        }
+    tell(a, b);
+    tell(b, a);
+}
+
+/// `from` learns where `to` listens.
+fn tell(from: &Node, to: &Node) {
+    let dev = to.core().cert().device_sign_pub;
+    for s in to.bound_sockets() {
+        let s = std::net::SocketAddr::new([127, 0, 0, 1].into(), s.port());
+        from.add_addr(&dev, iroh::TransportAddr::Ip(s));
     }
 }
 
@@ -82,6 +86,30 @@ async fn offline_peer_gets_mail_when_it_returns() {
     a.core().wake(&dev).expect("wake");
     a.kick();
     assert!(matches!(next(&mut b_rx).await, Event::ContactRequest { .. }));
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dial_back_and_delivery_report() {
+    // Only Alice knows where Bob is (PROTOCOL §6.4): Bob answers at the address she came from.
+    let (a, b) = (node("Alice").await, node("Bob").await);
+    tell(&a, &b);
+    let (mut a_rx, mut b_rx) = (a.subscribe(), b.subscribe());
+    let link = b.core().card_link("", &[], now()).expect("link");
+    let b_root = a.core().add_contact(&link, "", now()).expect("add");
+    a.kick();
+    assert!(matches!(next(&mut b_rx).await, Event::ContactRequest { .. }));
+    let a_root = a.core().root();
+    b.core().accept_contact(&a_root, now()).expect("accept");
+    b.kick();
+    assert!(matches!(next(&mut a_rx).await, Event::ContactAccepted { .. }));
+
+    // Bob's device reports Alice's message back to her as a note (§4.5).
+    a.core().send_text(&b_root, "hi", None, now()).expect("send");
+    a.kick();
+    assert!(matches!(next(&mut b_rx).await, Event::MessageAdded { .. }));
+    assert!(matches!(next(&mut a_rx).await, Event::Ignored));
     a.shutdown().await;
     b.shutdown().await;
 }

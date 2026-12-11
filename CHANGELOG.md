@@ -4,6 +4,7 @@ Plain-language notes for people who use or build on veasna-core. Newest first.
 
 ## Unreleased
 
+- Lite and ImCloud now chat with each other over direct P2P: contact request and accept either way, messages both ways, and ImCloud shows the delivered tick for messages Lite received. Lite answers at the address a device dialed in from, answers a repeated contact request with a fresh accept, and sends delivery reports. `veasna-cli` gains `waiting` and shows the root key in `whoami`.
 - `veasna-cli`: create or restore an account and chat from a terminal. Two copies on the same network find each other by themselves.
 - Two devices now talk over the network: each runs an iroh QUIC endpoint keyed by its device key, delivers waiting messages when the other side is reachable, and confirms delivery.
 - The engine (`veasna-core`) keeps an account in an encrypted database: create or restore it from the 24 words, add contacts by link, accept requests, send, edit, delete and react, with an outbox that retries with back-off. Two accounts can already talk when envelopes are carried between them; the network comes next.
