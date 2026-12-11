@@ -96,6 +96,93 @@ def seal(kind, conv, mbox, hlc, rid, exp, sign_seed, cert_raw, body_json, cek, p
     return env, sig_input, sig
 
 
+LINK_EMOJI = [
+    ("🐶", "dog"),
+    ("🐱", "cat"),
+    ("🦁", "lion"),
+    ("🐴", "horse"),
+    ("🦄", "unicorn"),
+    ("🐷", "pig"),
+    ("🐘", "elephant"),
+    ("🐰", "rabbit"),
+    ("🐼", "panda"),
+    ("🐔", "chicken"),
+    ("🐧", "penguin"),
+    ("🐢", "turtle"),
+    ("🐟", "fish"),
+    ("🐙", "octopus"),
+    ("🦋", "butterfly"),
+    ("🐝", "bee"),
+    ("🦀", "crab"),
+    ("🦉", "owl"),
+    ("🐸", "frog"),
+    ("🦊", "fox"),
+    ("🐻", "bear"),
+    ("🌷", "tulip"),
+    ("🌳", "tree"),
+    ("🌵", "cactus"),
+    ("🍄", "mushroom"),
+    ("🌏", "globe"),
+    ("🌙", "moon"),
+    ("⭐", "star"),
+    ("🔥", "fire"),
+    ("🌈", "rainbow"),
+    ("🍌", "banana"),
+    ("🍎", "apple"),
+    ("🍓", "strawberry"),
+    ("🍇", "grapes"),
+    ("🍋", "lemon"),
+    ("🥕", "carrot"),
+    ("🌽", "corn"),
+    ("🍕", "pizza"),
+    ("🎂", "cake"),
+    ("🤖", "robot"),
+    ("🎩", "hat"),
+    ("👓", "glasses"),
+    ("🔧", "wrench"),
+    ("🔨", "hammer"),
+    ("👍", "thumbs up"),
+    ("⌛", "hourglass"),
+    ("⏰", "alarm clock"),
+    ("🎁", "gift"),
+    ("💡", "light bulb"),
+    ("📕", "book"),
+    ("📎", "paperclip"),
+    ("🔒", "lock"),
+    ("🔑", "key"),
+    ("🏁", "flag"),
+    ("🚂", "train"),
+    ("🚲", "bicycle"),
+    ("🚀", "rocket"),
+    ("🏆", "trophy"),
+    ("⚽", "ball"),
+    ("🎸", "guitar"),
+    ("🎺", "trumpet"),
+    ("🔔", "bell"),
+    ("⚓", "anchor"),
+    ("🎧", "headphones"),
+]
+
+
+# §8: linking a new device
+def link_vectors():
+    import base64
+    k = bytes([0x5a]) * 32
+    d = H(b"veasna-link-v1 sas", k)
+    sas = [b % 64 for b in d[:4]]
+    slot, secret, relay = 482, bytes([0x11]) * 32, bytes([0x22]) * 32
+    qr = bytes([1]) + slot.to_bytes(2, "big") + secret + relay
+    return {
+        "input": "SPAKE2 key 0x5a x 32; QR: slot 482, secret 0x11 x 32, relay endpoint 0x22 x 32",
+        "sas_indexes": sas,
+        "sas_emoji": " ".join(LINK_EMOJI[i][0] for i in sas),
+        "qr_link": "veasna://link/" + base64.urlsafe_b64encode(qr).decode().rstrip("="),
+        "qr_password": secret.hex(),
+        "digits_password": "51973 (for the code 482 51973)",
+        "emoji": [[e, n] for e, n in LINK_EMOJI],
+    }
+
+
 # §4.7: a plaintext device announcement (no recipients, no nonce, conv_uid = root)
 def cert_announcement(root, cert_raw, t0):
     conv, mbox, hlc = root.hex(), mailbox(root).hex(), t0
@@ -311,6 +398,7 @@ def main():
             "blob_empty_file": blob_frame(empty).hex(),
         },
         "cert_announcement": cert_announcement(A, a_cert, T0),
+        "link": link_vectors(),
     }
     print(json.dumps(out, indent=2))
 

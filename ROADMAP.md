@@ -49,7 +49,7 @@ and across the internet through a public veasna-relay.
 
 ## M3 — Multi-device and offline
 
-- [ ] §8 device linking (finalise the spec, then the code and its vectors)
+- [x] §8 device linking by 8-digit code or QR link, with the 4-emoji check (`veasna-cli link`, `link-device`)
 - [x] §7 own-device sync: devices find each other (§4.7), contacts (§7.1) and history with files (§7.2)
 - [x] §9 relay mailbox: passes, register, put, fetch (relays from the signed relay list still to wire; for now `--mailbox`)
 - [x] Read receipts (`read_up_to_ms`; delivery reports are sent since M2)

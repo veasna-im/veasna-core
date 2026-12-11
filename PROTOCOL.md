@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Version | draft 0.3 (2026-12-11) |
-| Status | Draft. Sections 2–7, 9 and 10 describe the protocol that interoperable apps already speak, and are checked by the test vectors. Section 8 is a proposal that nobody has implemented yet. |
+| Status | Draft. Sections 2–7, 9 and 10 describe the protocol that interoperable apps already speak, and are checked by the test vectors. Section 8 (linking a device) is spoken by Veasna Lite only so far. |
 | Wire versions | ALPN `imcloud/p2p/1`, envelope `v: 1`, `hello.v: 1`, relay protocol `imcloud/relay/1` v2–v3 |
 | Test vectors | [`test-vectors/vectors.json`](test-vectors/vectors.json), made by [`test-vectors/vectors.py`](test-vectors/vectors.py) |
 
@@ -911,41 +911,76 @@ this device's local networks change.
 (§3.1) and the `hello` / `hello_ok` `hint` (§6.2) sent to any other account carry only the relay
 and public addresses.
 
-## 8. Linking a new device (proposal)
+## 8. Linking a new device
 
-> **Status: proposal.** No app has implemented this yet. Labels and frames may change before
-> v0.1 ships. Once implemented, vectors are added and this note is removed.
+**Goal:** add a computer or phone to your account by typing a code or scanning a QR code,
+without a server and without typing the 24 words. Lite-only for now: ImCloud's P2P apps don't
+link this way yet, but a device linked here is an ordinary device of the account (§4.7, §7).
 
-**Goal:** add a phone or computer to your account by scanning a QR code, the way Telegram does,
-without a server and without typing the 24 words.
+**The new device N** makes its device keys, opens a slot at a rendezvous relay (§3.2, veasna-relay
+`rdv_open`) and shows one of:
 
-1. **New device N** makes its device keys and opens a pairing slot (§3.2) at a rendezvous relay,
-   or on the LAN. It shows a QR code:
-   `veasna://link/<base64url(0x01 ‖ slot(u16) ‖ secret(32) ‖ endpoint_id(32))>`, with
-   `endpoint_id` all zeros for the LAN. Typing an 8-digit code instead is also allowed, with the
-   usual 5-digit secret.
-2. **Existing device E** scans or types it. Both run the §3.2 handshake with:
-   - `binding = "veasna-link-v1|" ‖ place_binding ‖ "|" ‖ slot`
-   - HKDF info `"veasna-link-v1 creator"` / `"veasna-link-v1 joiner"`
-   - the 32-byte secret, hex-encoded, as the password (or the 5 digits)
-3. **N → E:** `link_request {device_sign_pub, device_enc_pub, device_name, app}`, sealed.
-4. **E** shows "Link *Pixel 9* to your account?" with both devices' 4-emoji code. This code is
-   derived as `H("veasna-link-v1 sas" ‖ K)[0..4]`, indexed into the 64-emoji table in
-   docs/GLOSSARY.md, and N shows the same code.
-5. **On Approve, E → N:** `link_grant {cert_hex, root_seed_hex, p2p_sync, relay_list}`, sealed.
-   The certificate is signed by the root (seq = 1, 365 days).
-6. **N checks the grant:**
-   - `root_seed` derives the root in `cert`
-   - the certificate names N's own keys
-   
-   It then stores everything and sends a `cert` envelope (kind 5, sticky) to its own mailbox and
-   to every approved contact. It starts §7.2 with E.
+- **8 digits** `SSS NNNNN`, as in §3.2. Password: the 5-digit secret.
+- **A QR code** with `veasna://link/<base64url, no padding (0x01 ‖ slot u16 BE ‖ secret 32 ‖
+  relay endpoint id 32)>`. Password: the secret as 64 lowercase hex characters. The relay must be
+  in the signed relay list (§10) with `rendezvous`; the 8-digit form finds it by slot range.
 
-Each direction sends exactly one sealed message, so the all-zero nonce is safe here.
+**The existing device E** types or scans it, joins the slot (`rdv_join`), and both run §3.2's
+handshake with these changes:
 
-*Note:* the grant carries the root seed, so every linked device can link the next one, as in
-Telegram. Revoking a device (§2.3) stops others from trusting it. It cannot take back the seed,
-though: if a device is lost, move to a new root (a future section).
+```
+binding = "veasna-link-v1|" ‖ place_binding ‖ "|" ‖ slot as 3 digits
+SPAKE2 identities as §3.2 (binding ‖ "|creator", binding ‖ "|joiner"); N is the creator
+k_role = HKDF-SHA256(salt = binding, ikm = K, info = "veasna-link-v1 " ‖ role) → 32
+check  = SHA-256("veasna-link-v1 sas" ‖ K)[0..4], each byte mod 64 → 4 emoji (table below)
+```
+
+Then, each message sealed as §3.2 step 3 (ChaCha20-Poly1305, nonce 0¹², aad = binding) with the
+sender's own role key, and sent with `rdv_send`:
+
+1. **N → E:** `{"t":"link_request","device_sign_pub":hex,"device_enc_pub":hex,"device_name":≤ 64
+   bytes,"app":≤ 64 bytes}`. If it doesn't open, the code was wrong: E closes with `wrong_code`.
+2. Both devices show the 4 emoji. E asks: "*Laptop* wants to join your account. Does it show
+   the same 4 pictures?"
+3. **On Approve, E → N:** `{"t":"link_grant","cert_hex":hex,"root_seed_hex":hex,"name":the
+   account's display name}`. The certificate is signed by the root for N's two keys (seq 1, 365
+   days), and E keeps it as one of its own devices at once. On Decline, E closes the slot with
+   `cancel` and sends nothing.
+4. **N checks the grant:** the seed derives the certificate's root, the certificate names N's own
+   keys, and it is valid now. N then keeps the account and closes with `done`.
+
+Each key seals exactly one message, so the all-zero nonce is safe. The grant is about 600 bytes,
+within the relay's 6 KiB per message. A slot lasts 180 s from `rdv_open`, so the user on E has
+until then to approve.
+
+**After linking**, N goes online as a device of the account: it announces its certificate to its
+own mailbox and its contacts (§4.7), and gets the contacts (§7.1) and the chat history with
+files (§7.2) from E. Old messages that arrive this way don't notify.
+
+**Why this is safe:** the relay passes bytes it can't read. A wrong guess of the code fails the
+handshake and closes the slot (one try in 100 000 for 8 digits; none worth counting for the QR
+code). A relay that plays both sides without the password gets two different keys, so the two
+devices show different emoji, and the user says no. Only E sends the seed, and only after the
+user's yes.
+
+*Note:* the grant carries the root seed, so every linked device can link the next one. Revoking a
+device (§2.3) stops others from trusting it. It cannot take back the seed: if a device is lost,
+move to a new root (a future section).
+
+The 64 emoji (vectors `link.emoji`):
+
+| Index | Emoji (and the name screen readers say) |
+|---|---|
+| 0–7 | 🐶 dog 🐱 cat 🦁 lion 🐴 horse 🦄 unicorn 🐷 pig 🐘 elephant 🐰 rabbit |
+| 8–15 | 🐼 panda 🐔 chicken 🐧 penguin 🐢 turtle 🐟 fish 🐙 octopus 🦋 butterfly 🐝 bee |
+| 16–23 | 🦀 crab 🦉 owl 🐸 frog 🦊 fox 🐻 bear 🌷 tulip 🌳 tree 🌵 cactus |
+| 24–31 | 🍄 mushroom 🌏 globe 🌙 moon ⭐ star 🔥 fire 🌈 rainbow 🍌 banana 🍎 apple |
+| 32–39 | 🍓 strawberry 🍇 grapes 🍋 lemon 🥕 carrot 🌽 corn 🍕 pizza 🎂 cake 🤖 robot |
+| 40–47 | 🎩 hat 👓 glasses 🔧 wrench 🔨 hammer 👍 thumbs up ⌛ hourglass ⏰ alarm clock 🎁 gift |
+| 48–55 | 💡 light bulb 📕 book 📎 paperclip 🔒 lock 🔑 key 🏁 flag 🚂 train 🚲 bicycle |
+| 56–63 | 🚀 rocket 🏆 trophy ⚽ ball 🎸 guitar 🎺 trumpet 🔔 bell ⚓ anchor 🎧 headphones |
+
+Vectors: `link` (the check for a fixed key, the QR link and both passwords).
 
 ## 9. Offline mail on a relay
 
@@ -1127,6 +1162,7 @@ HLC (§4.1) keeps a device's own envelopes in order even when its clock steps ba
 
 | Date | Change |
 |---|---|
+| 2026-12-11 | §8 linking a new device: no longer a proposal. Two code forms (8 digits, QR link), the `link_request` / `link_grant` messages with `t`, the 4-emoji check and its table, no contact snapshot in the grant (it comes by §7.1), decline closes with `cancel`. Vectors `link`. |
 | 2026-12-11 | §4.7 device announcements (plaintext `cert` / `revocation` envelopes, `conv_uid` = root); §7.1 written out: own conversation, account-sync key, merge rules; §9.2 the own-root pass and what isn't acknowledged. §7.2 which chats and when. Checked against an ImCloud device restored from the same 24 words (it got the whole history from Lite). Vectors `cert_announcement`, `account_sync_x25519_pub`. |
 | 2026-12-11 | §4.5 read marks (`read_up_to_ms` compares with `hlc_ms`) and the notes new contacts send each other; §2.7.5 what Lite reads from the relays. |
 | 2026-12-11 | §6.4 pkarr publishes the home relay only; it finds contacts whose card has no device hint. |

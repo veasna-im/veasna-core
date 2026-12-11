@@ -15,6 +15,7 @@ mod error;
 pub mod frames;
 pub mod honour;
 pub mod identity;
+pub mod link;
 pub mod mailbox;
 pub mod pairing;
 pub mod relay_list;

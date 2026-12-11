@@ -455,3 +455,31 @@ fn certificate_announcement_and_account_sync_key() {
         v["keys"]["alice"]["account_sync_x25519_pub"].as_str().expect("hex")
     );
 }
+
+#[test]
+fn link_vectors() {
+    use veasna_proto::link::{EMOJI, LinkCode, sas, sas_text};
+    let v = v();
+    let t = &v["link"];
+    let got = sas(&[0x5a; 32]);
+    let want: Vec<u8> = t["sas_indexes"]
+        .as_array()
+        .expect("idx")
+        .iter()
+        .filter_map(|i| i.as_u64())
+        .map(|i| i as u8)
+        .collect();
+    assert_eq!(got.to_vec(), want);
+    assert_eq!(sas_text(got).0, t["sas_emoji"].as_str().expect("emoji"));
+    let qr = LinkCode::Qr { slot: 482, secret: [0x11; 32], relay_endpoint: [0x22; 32] };
+    assert_eq!(qr.display().as_str(), t["qr_link"].as_str().expect("link"));
+    assert_eq!(qr.password().as_str(), t["qr_password"].as_str().expect("pw"));
+    assert!(LinkCode::parse(t["qr_link"].as_str().expect("link")).expect("parse") == qr);
+    assert_eq!(LinkCode::parse("482 51973").expect("digits").password().as_str(), "51973");
+    let table = t["emoji"].as_array().expect("table");
+    assert_eq!(table.len(), 64);
+    for (i, row) in table.iter().enumerate() {
+        assert_eq!(row[0].as_str(), Some(EMOJI[i].0));
+        assert_eq!(row[1].as_str(), Some(EMOJI[i].1));
+    }
+}

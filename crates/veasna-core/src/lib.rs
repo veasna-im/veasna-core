@@ -177,6 +177,10 @@ pub enum Event {
     DevicesChanged {
         root_hex: String,
     },
+    /// An own device filled in older chat history (§7.2): reload chats, don't notify.
+    HistoryAdded {
+        count: u32,
+    },
 }
 
 /// Envelopes waiting for one device.
@@ -239,6 +243,40 @@ impl Core {
         let dev = DeviceKeys::generate();
         let cert =
             DeviceCert::issue(&root, dev.sign_public(), dev.enc_public(), 1, now_ms, now_ms + 365 * DAY_MS);
+        Self::init_with(store, root, dev, cert, name)
+    }
+
+    /// Makes this device part of the account another device granted it (§8). `dev` are the keys
+    /// this device sent in its link request.
+    pub fn from_link(
+        store: Store,
+        grant: &veasna_proto::link::LinkGrant,
+        dev: DeviceKeys,
+        now_ms: i64,
+    ) -> Result<Self> {
+        let (root, cert) = grant.check(&dev.sign_public(), &dev.enc_public(), now_ms)?;
+        let name = if grant.name.len() > card::MAX_NAME { "" } else { grant.name.as_str() };
+        let core = Self::init_with(store, root, dev, cert, name)?;
+        core.store.set_meta("linked_at", &now_ms.to_be_bytes())?;
+        Ok(core)
+    }
+
+    /// Approves a link request (§8): signs a certificate for the new device and gives it the
+    /// account. Call only after the user compared the 4 emoji and said yes.
+    pub fn grant_link(
+        &mut self,
+        req: &veasna_proto::link::LinkRequest,
+        now_ms: i64,
+    ) -> Result<veasna_proto::link::LinkGrant> {
+        let (grant, cert) = veasna_proto::link::LinkGrant::issue(&self.root, req, &self.name, now_ms)?;
+        self.store_cert(&cert)?;
+        Ok(grant)
+    }
+
+    fn init_with(store: Store, root: RootKey, dev: DeviceKeys, cert: DeviceCert, name: &str) -> Result<Self> {
+        if store.meta("root_seed")?.is_some() {
+            return Err(Error::AccountExists);
+        }
         let tx = store.db.unchecked_transaction()?;
         store.set_meta("root_seed", root.seed().as_ref())?;
         store.set_meta("sign_seed", dev.sign_seed().as_ref())?;
