@@ -111,6 +111,9 @@ pub struct Body {
     /// show such a file as unavailable.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub parts: Option<Vec<String>>,
+    /// Where the sender's offline mail waits, and the pass to leave it (§9.3).
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub mailbox_helper: Option<crate::mailbox::MailboxHelper>,
 }
 
 impl Body {

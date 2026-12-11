@@ -74,6 +74,15 @@ const MIGRATIONS: &[&str] = &[
         stored_ms INTEGER NOT NULL
     );
     "#,
+    // 3: contacts' relay mailboxes and the passes they gave us (PROTOCOL §9.3)
+    r#"
+    CREATE TABLE contact_mailboxes (
+        root BLOB PRIMARY KEY,
+        mailboxes TEXT NOT NULL,
+        pass_seed BLOB NOT NULL,
+        updated_ms INTEGER NOT NULL
+    );
+    "#,
 ];
 
 /// An open store.

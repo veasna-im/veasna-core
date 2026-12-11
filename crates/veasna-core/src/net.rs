@@ -15,6 +15,7 @@ use tokio::sync::{Notify, broadcast};
 use veasna_proto::beacon;
 use veasna_proto::frames::{self, Frame, Hint, Message};
 use veasna_proto::identity::{DeviceCert, PublicKey};
+use veasna_proto::mailbox;
 
 /// The ALPN of the direct transport (PROTOCOL §6.1).
 pub const ALPN: &[u8] = b"imcloud/p2p/1";
@@ -38,6 +39,9 @@ pub struct NetConfig {
     pub app: String,
     /// Send and listen for LAN beacons (§6.3).
     pub beacon: bool,
+    /// Relay mailboxes this account keeps its offline mail in (PROTOCOL §9.2), at most 2. Their
+    /// relays are added to `relays`.
+    pub mailboxes: Vec<veasna_proto::mailbox::MailboxAddr>,
     /// This device's name in plain words ("Lite on the command line"), shown to contacts in
     /// delivery reports (§4.5). Never an address. Empty: no name.
     pub device_name: String,
@@ -54,6 +58,9 @@ pub struct Node {
     addrs: Mutex<HashMap<PublicKey, BTreeSet<TransportAddr>>>,
     /// Open connections other devices made to us, with the addresses they came from.
     inbound: Mutex<HashMap<PublicKey, Vec<Inbound>>>,
+    /// The passes our mailbox sessions registered last; a change restarts them (§9.2).
+    passes_seen: Mutex<Vec<String>>,
+    mail_wake: Notify,
     events: broadcast::Sender<Event>,
     kick: Notify,
     app: String,
@@ -143,6 +150,19 @@ impl Node {
     /// Binds the endpoint with the device signing key and starts the accept and delivery loops.
     pub async fn start(core: Core, cfg: NetConfig) -> NetResult<Arc<Self>> {
         let secret = SecretKey::from_bytes(&core.endpoint_secret());
+        let mut cfg = cfg;
+        let mut own_mailboxes = Vec::new();
+        for m in cfg.mailboxes.iter().take(veasna_proto::mailbox::MAX_MAILBOXES) {
+            let url: RelayUrl =
+                m.relay_url.parse().map_err(|e| NetError::Bind(format!("mailbox relay: {e}")))?;
+            let mut id = [0u8; 32];
+            hex::decode_to_slice(&m.endpoint_id_hex, &mut id)
+                .map_err(|_| NetError::Bind("mailbox endpoint id must be 64 hex".into()))?;
+            if !cfg.relays.contains(&url) {
+                cfg.relays.push(url.clone());
+            }
+            own_mailboxes.push((url, id, m.clone()));
+        }
         let relay_mode = if cfg.relays.is_empty() {
             RelayMode::Disabled
         } else {
@@ -169,10 +189,17 @@ impl Node {
             kick: Notify::new(),
             app: cfg.app,
             inbound: Mutex::new(HashMap::new()),
+            passes_seen: Mutex::new(Vec::new()),
+            mail_wake: Notify::new(),
             device_name: cfg.device_name,
         });
+        let list: Vec<_> = own_mailboxes.iter().map(|(_, _, m)| m.clone()).collect();
+        node.core().set_own_mailboxes(&list, now_ms()).map_err(|e| NetError::Bind(e.to_string()))?;
         tokio::spawn(Self::accept_loop(node.clone()));
         tokio::spawn(Self::delivery_loop(node.clone()));
+        for (url, id, _) in own_mailboxes {
+            tokio::spawn(Self::mailbox_loop(node.clone(), url, id));
+        }
         if cfg.beacon {
             match beacon_socket() {
                 Ok(sock) => {
@@ -465,6 +492,15 @@ impl Node {
 
     async fn delivery_loop(self: Arc<Self>) {
         loop {
+            // A contact was approved or removed: mailbox sessions register their passes again.
+            let passes = self.core().own_passes().unwrap_or_default();
+            {
+                let mut seen = self.passes_seen.lock().unwrap_or_else(|p| p.into_inner());
+                if *seen != passes {
+                    *seen = passes;
+                    self.mail_wake.notify_waiters();
+                }
+            }
             let due = self.core().due(now_ms()).unwrap_or_default();
             let mut tasks = Vec::new();
             for out in due {
@@ -491,6 +527,23 @@ impl Node {
             }
             for t in tasks {
                 let _ = t.await;
+            }
+            let mail = self.core().due_for_mailbox(now_ms()).unwrap_or_default();
+            for out in mail {
+                let ids: Vec<String> = out.envelopes.iter().map(|e| e.id.clone()).collect();
+                match self.put_mail(&out).await {
+                    Ok(done) if !done.is_empty() => {
+                        tracing::debug!(
+                            "{} of {} envelopes left in {}'s mailbox",
+                            done.len(),
+                            ids.len(),
+                            hex::encode(&out.root[..4])
+                        );
+                        let _ = self.core().mailboxed(&out.root, &done);
+                    }
+                    Ok(_) => {}
+                    Err(e) => tracing::debug!("mailbox put for {}: {e}", hex::encode(&out.root[..4])),
+                }
             }
             tokio::select! {
                 _ = self.kick.notified() => {}
@@ -600,5 +653,294 @@ impl Node {
         let _ = send.finish();
         conn.close(0u32.into(), b"done");
         result
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Relay mailboxes (PROTOCOL §9)
+
+    /// Opens a session with a relay's own endpoint and agrees on version 2. Returns the stream and
+    /// the `welcome` challenge.
+    async fn relay_session(&self, url: &RelayUrl, relay_id: &PublicKey) -> NetResult<RelaySessionV2> {
+        let target =
+            EndpointAddr { id: endpoint_id(relay_id)?, addrs: [TransportAddr::Relay(url.clone())].into() };
+        let conn = tokio::time::timeout(DIAL_TIMEOUT, self.endpoint.connect(target, mailbox::RELAY_ALPN))
+            .await
+            .map_err(|_| NetError::Timeout)?
+            .map_err(|e| NetError::Connect(e.to_string()))?;
+        let (send, recv) = conn.open_bi().await.map_err(io)?;
+        let mut s = RelaySession { conn, send, recv, v2: false };
+        s.write(&mailbox::Frame::Hello { v: mailbox::MAILBOX_VERSION }).await?;
+        match s.read().await? {
+            mailbox::Frame::Welcome { v, features, challenge }
+                if v >= 2 && features.iter().any(|f| f == "mailbox") =>
+            {
+                s.v2 = true;
+                let mut c = [0u8; 32];
+                hex::decode_to_slice(&challenge, &mut c)
+                    .map_err(|_| NetError::Protocol("bad challenge".into()))?;
+                Ok(s.with_challenge(c))
+            }
+            mailbox::Frame::Welcome { .. } => Err(NetError::Refused("this relay has no mailbox".into())),
+            mailbox::Frame::Error { code, message } => Err(NetError::Refused(format!("{code}: {message}"))),
+            _ => Err(NetError::Protocol("expected welcome".into())),
+        }
+    }
+
+    /// Leaves envelopes in one of a contact's mailboxes (§9.4). Returns the ids now held there.
+    async fn put_mail(&self, out: &crate::MailOut) -> NetResult<Vec<String>> {
+        let mut last = NetError::Refused("no mailbox".into());
+        for m in &out.mailboxes {
+            let (Ok(url), Ok(id)) = (m.relay_url.parse::<RelayUrl>(), hex::decode(&m.endpoint_id_hex)) else {
+                continue;
+            };
+            let Ok(id) = <[u8; 32]>::try_from(id) else { continue };
+            let pass_pub = hex::encode(mailbox::pass_public(&out.pass_seed));
+            let mut done = Vec::new();
+            let r: NetResult<()> = async {
+                let mut s = self.relay_session(&url, &id).await?;
+                for chunk in out.envelopes.chunks(mailbox::MAX_PUT) {
+                    let mut envelopes = Vec::new();
+                    let mut passes = Vec::new();
+                    for e in chunk {
+                        let mut env_id = [0u8; 32];
+                        if hex::decode_to_slice(&e.id, &mut env_id).is_err() {
+                            continue;
+                        }
+                        let Ok(v) = serde_json::from_str::<serde_json::Value>(&e.to_json()) else { continue };
+                        envelopes.push(v);
+                        passes.push(mailbox::PutPass {
+                            id: e.id.clone(),
+                            pass_pub_hex: pass_pub.clone(),
+                            sig_hex: hex::encode(mailbox::pass_sign(&out.pass_seed, &env_id)),
+                        });
+                    }
+                    s.write(&mailbox::Frame::Put { envelopes, passes }).await?;
+                    match s.read().await? {
+                        mailbox::Frame::PutResult { items } => {
+                            for i in items {
+                                if i.delivered() {
+                                    done.push(i.id);
+                                } else {
+                                    tracing::debug!("mailbox refused {}: {}", i.id, i.reason);
+                                }
+                            }
+                        }
+                        mailbox::Frame::Error { code, message } => {
+                            return Err(NetError::Refused(format!("{code}: {message}")));
+                        }
+                        _ => return Err(NetError::Protocol("expected put_result".into())),
+                    }
+                }
+                s.close();
+                Ok(())
+            }
+            .await;
+            match r {
+                Ok(()) => return Ok(done),
+                Err(e) => last = e,
+            }
+        }
+        Err(last)
+    }
+
+    /// Keeps this device registered on one of its own mailboxes and takes the mail that waits
+    /// there (§9.2), reconnecting with back-off.
+    async fn mailbox_loop(self: Arc<Self>, url: RelayUrl, relay_id: PublicKey) {
+        let mut backoff = Duration::from_secs(2);
+        loop {
+            match self.mailbox_session(&url, &relay_id).await {
+                Ok(()) => {
+                    backoff = Duration::from_secs(2);
+                    continue;
+                }
+                Err(e) => {
+                    tracing::debug!("mailbox {url}: {e}");
+                    backoff = (backoff * 2).min(Duration::from_secs(120));
+                }
+            }
+            tokio::time::sleep(backoff).await;
+        }
+    }
+
+    async fn mailbox_session(&self, url: &RelayUrl, relay_id: &PublicKey) -> NetResult<()> {
+        let mut s = self.relay_session(url, relay_id).await?;
+        let (cert, sig) = {
+            let c = self.core();
+            (hex::encode(c.cert().to_bytes()), hex::encode(c.register_sig(relay_id, &s.challenge)))
+        };
+        let mut passes = self.core().own_passes().unwrap_or_default();
+        s.write(&mailbox::Frame::Register { cert: cert.clone(), sig: sig.clone(), passes: passes.clone() })
+            .await?;
+        let tag = match s.read().await? {
+            mailbox::Frame::Registered { mailbox, .. } => mailbox,
+            mailbox::Frame::Error { code, message } => {
+                return Err(NetError::Refused(format!("{code}: {message}")));
+            }
+            _ => return Err(NetError::Protocol("expected registered".into())),
+        };
+        tracing::debug!("mailbox {url} registered");
+        let registered_at = std::time::Instant::now();
+        let key = url.to_string();
+        let mut ack: Vec<String> = Vec::new();
+        loop {
+            // New contacts: register again so their passes count (same session, same challenge).
+            let now_passes = self.core().own_passes().unwrap_or_default();
+            if now_passes != passes || registered_at.elapsed() > Duration::from_secs(86_400) {
+                passes = now_passes;
+                s.write(&mailbox::Frame::Register {
+                    cert: cert.clone(),
+                    sig: sig.clone(),
+                    passes: passes.clone(),
+                })
+                .await?;
+                if !matches!(s.read().await?, mailbox::Frame::Registered { .. }) {
+                    return Err(NetError::Protocol("expected registered".into()));
+                }
+            }
+            let since = self.core().mail_seq(&key).unwrap_or(0);
+            let frame = if ack.is_empty() {
+                mailbox::Frame::Wait { mailbox: tag.clone(), since_seq: since, wait_ms: mailbox::MAX_WAIT_MS }
+            } else {
+                mailbox::Frame::Fetch {
+                    mailbox: tag.clone(),
+                    since_seq: since,
+                    ack: std::mem::take(&mut ack),
+                }
+            };
+            s.write(&frame).await?;
+            let (items, next_seq) = loop {
+                let frame = tokio::select! {
+                    f = s.read_long() => f?,
+                    // New passes: start a fresh session, which registers them at once.
+                    _ = self.mail_wake.notified() => {
+                        s.close();
+                        return Ok(());
+                    }
+                };
+                match frame {
+                    mailbox::Frame::Mail { items, next_seq, .. } => break (items, next_seq),
+                    // A late answer to something else (another feature): skip it.
+                    mailbox::Frame::Pong { .. } | mailbox::Frame::Unknown => continue,
+                    mailbox::Frame::Error { code, message } => {
+                        return Err(NetError::Refused(format!("{code}: {message}")));
+                    }
+                    _ => return Err(NetError::Protocol("expected mail".into())),
+                }
+            };
+            if !items.is_empty() {
+                self.take_mail(&items);
+                ack = items
+                    .iter()
+                    .filter_map(|i| i.envelope.get("id").and_then(|v| v.as_str()).map(String::from))
+                    .collect();
+            }
+            if next_seq > since {
+                let _ = self.core().set_mail_seq(&key, next_seq);
+            }
+        }
+    }
+
+    /// Opens mail fetched from our mailbox, like a push (§9.2), and reports it delivered.
+    fn take_mail(&self, items: &[mailbox::MailItem]) {
+        tracing::debug!("{} envelopes fetched from our relay mailbox", items.len());
+        let now = now_ms();
+        let mut events = Vec::new();
+        let mut reached: HashMap<PublicKey, Vec<(String, i64)>> = HashMap::new();
+        {
+            let mut core = self.core();
+            let me = core.root();
+            for item in items {
+                let Ok(env) = veasna_proto::envelope::Envelope::from_json(&item.envelope.to_string()) else {
+                    continue;
+                };
+                match core.receive(&env, now) {
+                    Ok(Event::Duplicate) => {}
+                    Ok(ev) => {
+                        if let Event::MessageAdded { contact_hex, .. } = &ev {
+                            let mut root = [0u8; 32];
+                            if hex::decode_to_slice(contact_hex, &mut root).is_ok() && root != me {
+                                reached.entry(root).or_default().push((env.id.clone(), env.random_id));
+                            }
+                        }
+                        events.push(ev);
+                    }
+                    Err(e) => tracing::debug!("mail {}: {e}", env.id),
+                }
+            }
+            for (root, items) in reached {
+                let _ = core.report_delivered(&root, &items, VIA_MAILBOX, &self.device_name, now);
+            }
+        }
+        for ev in events {
+            let _ = self.events.send(ev);
+        }
+        self.kick();
+    }
+}
+
+/// The route words in delivery reports for mail fetched from our relay mailbox.
+pub const VIA_MAILBOX: &str = "relay mailbox";
+
+/// One session with a relay's own endpoint (§9.2).
+struct RelaySession {
+    conn: Connection,
+    send: SendStream,
+    recv: RecvStream,
+    v2: bool,
+}
+
+/// A session that agreed on version 2, with its registration challenge.
+struct RelaySessionV2 {
+    inner: RelaySession,
+    challenge: [u8; 32],
+}
+
+impl RelaySession {
+    fn with_challenge(self, challenge: [u8; 32]) -> RelaySessionV2 {
+        RelaySessionV2 { inner: self, challenge }
+    }
+
+    async fn write(&mut self, f: &mailbox::Frame) -> NetResult<()> {
+        let bytes = mailbox::encode_frame(f).map_err(|e| NetError::Protocol(e.to_string()))?;
+        timed(async { self.send.write_all(&bytes).await.map_err(io) }).await
+    }
+
+    async fn read_within(&mut self, limit: Duration) -> NetResult<mailbox::Frame> {
+        let v2 = self.v2;
+        let recv = &mut self.recv;
+        tokio::time::timeout(limit, async {
+            let mut h = [0u8; 4];
+            recv.read_exact(&mut h).await.map_err(io)?;
+            let len = mailbox::frame_len(h, v2).map_err(|e| NetError::Protocol(e.to_string()))?;
+            let mut body = vec![0u8; len];
+            recv.read_exact(&mut body).await.map_err(io)?;
+            mailbox::decode_frame(&body).map_err(|e| NetError::Protocol(e.to_string()))
+        })
+        .await
+        .map_err(|_| NetError::Timeout)?
+    }
+
+    async fn read(&mut self) -> NetResult<mailbox::Frame> {
+        self.read_within(IO_TIMEOUT).await
+    }
+}
+
+impl RelaySessionV2 {
+    async fn write(&mut self, f: &mailbox::Frame) -> NetResult<()> {
+        self.inner.write(f).await
+    }
+
+    async fn read(&mut self) -> NetResult<mailbox::Frame> {
+        self.inner.read().await
+    }
+
+    /// Reads the answer to a `wait`, which may take up to 25 s.
+    async fn read_long(&mut self) -> NetResult<mailbox::Frame> {
+        self.inner.read_within(IO_TIMEOUT + Duration::from_millis(mailbox::MAX_WAIT_MS)).await
+    }
+
+    fn close(mut self) {
+        let _ = self.inner.send.finish();
+        self.inner.conn.close(0u32.into(), b"done");
     }
 }

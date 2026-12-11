@@ -396,3 +396,20 @@ fn card_vectors() {
     assert_eq!(c.certs, vec![forever]);
     assert!(c.hints.is_empty());
 }
+
+#[test]
+fn mailbox_passes_and_registration() {
+    use veasna_proto::mailbox;
+    let v = v();
+    let (a, b) = (party(&v, "alice"), party(&v, "bob"));
+    let m = &v["mailbox"];
+    let seed = mailbox::pass_seed(&a.root, &b.root.public());
+    assert_eq!(*seed, h32(&m["pass_seed"]));
+    assert_eq!(mailbox::pass_public(&seed), h32(&m["pass_pub"]));
+    let sig = mailbox::pass_sign(&seed, &[0x5a; 32]);
+    assert_eq!(sig.to_vec(), bytes(&m["pass_sig"]));
+    assert!(mailbox::pass_verify(&h32(&m["pass_pub"]), &[0x5a; 32], &sig));
+    assert_eq!(mailbox::register_sig(&a.dev, &[0x7e; 32], &[0xc3; 32]).to_vec(), bytes(&m["register_sig"]));
+    let hello = mailbox::encode_frame(&mailbox::Frame::Hello { v: 2 }).expect("frame");
+    assert_eq!(hello, bytes(&m["hello_v2_frame"]));
+}

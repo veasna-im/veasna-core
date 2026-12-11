@@ -871,25 +871,48 @@ this section covers how devices use them.
 
 ### 9.1 Contact passes
 
-For each approved contact, a device makes a **pass**: a random Ed25519 seed. It sends that seed to
-the contact **alone**, in its own copy of the `mailbox_helper` note (`pass_hex`). The relay is
-given only the passes' public keys. So the relay knows "someone with a valid pass may drop mail
-here", and never who the contacts are. To revoke a contact, drop that pass.
+For each approved contact, an account makes a **pass**, an Ed25519 key whose seed is
+
+```
+pass_seed = HKDF-SHA256(salt = "imcloud-contact-pass-v1", ikm = own root seed, info = contact's root_pub)
+```
+
+so every device holding the root seed derives the same pass without syncing. It sends that seed
+to the contact **alone**, in the contact's own copy of the `mailbox_helper` note (`pass_hex`). The
+relay is given only the passes' public keys. So the relay knows "someone with a valid pass may
+drop mail here", and never who the contacts are. To revoke a contact, stop registering its pass.
+A sender signs each envelope it leaves with the pass it was given:
+
+```
+pass_sig = Ed25519(pass_seed, "imcloud-mailbox-pass-v1\0" ‖ envelope id (32 bytes))
+```
+
+Vector: `mailbox`.
 
 ### 9.2 Own mailbox
 
 Each device registers on up to **2** relay mailboxes (the first relays in the list that offer
-`relay_mailbox`, so all devices of an account pick the same ones):
+`relay_mailbox`, so all devices of an account pick the same ones). It reaches the relay's own
+iroh endpoint (`endpoint` in the relay list, or `endpoint_id` from the caps, §10) through
+that relay, with ALPN `imcloud/relay/1`, and opens one bidirectional stream. Frames are a 4-byte
+big-endian length and a JSON object tagged by `t` (≤ 16 KiB, then ≤ 1 MiB once version 2 is
+agreed):
 
 ```
-hello(v2) → welcome {challenge(32)}
-register {cert, sig = Ed25519(device_sign, "imcloud-relay-register-v1\0" ‖ relay_endpoint_id ‖ challenge),
-          pass_pubs: [..]}
-then fetch / ack, and wait (25 s) in turn
+→ hello {v: 2}
+← welcome {v: 2, features: [.., "mailbox"], challenge: hex(32)}
+→ register {cert: hex, sig: hex, passes: [pass_pub hex]}
+      sig = Ed25519(device_sign, "imcloud-relay-register-v1\0" ‖ relay endpoint id ‖ challenge)
+← registered {mailbox: tag hex, expires_after_ms}
+→ wait {mailbox, since_seq, wait_ms ≤ 25000}   or   fetch {mailbox, since_seq, ack: [env id]}
+← mail {mailbox, items: [{seq, envelope}], next_seq}
 ```
 
-A device registers again when its passes change, and once a day. The relay forgets a
-registration after 30 days without use.
+The owner opens each envelope like any other (§4.4) and acknowledges it in its next `fetch`
+(`wait` carries no `ack`, so a device sends `fetch` with the acks first, then waits). The relay
+then deletes it. A device registers again when its passes change, and once a day. The relay forgets a
+registration after 30 days without use. A frame the relay doesn't know is answered with
+`error {code: "unknown"}` and the session goes on.
 
 ### 9.3 Telling contacts
 
@@ -898,13 +921,25 @@ mailbox_helper {agent_pub_hex: "", node_id_hex: "", relay_url: "", updated_ms,
                 relay_mailboxes: [{relay_url, endpoint_id_hex}] (≤ 2), pass_hex (only in that contact's copy)}
 ```
 
-The note is sent again whenever the list changes. (Empty helper fields are used by other apps.)
+The note goes to each approved contact once it is approved, and again whenever the list changes.
+The newest `updated_ms` wins. (Empty helper fields are used by other apps.)
 
 ### 9.4 Sending
 
-`put` up to 16 envelopes per frame (each ≤ 256 KiB), signed with the pass the **recipient** gave
-you. Both `ok` and `duplicate` mean delivered. Relays hold envelopes only, never blobs: a file in
-mail that arrives this way is fetched later from the sender's device or another own device.
+When a contact's device can't be reached directly, a sender leaves the envelope in one of the
+contact's relay mailboxes:
+
+```
+→ hello {v: 2}            ← welcome
+→ put {envelopes: [envelope], passes: [{id, pass_pub_hex, sig_hex}]}
+← put_result {items: [{id, ok, reason?}]}
+```
+
+Lite puts up to 16 envelopes per frame (relays take 64), each ≤ 256 KiB. No registration is
+needed to `put`. Both `ok` and reason `duplicate` mean delivered: the envelope then waits for all of
+that contact's devices, and the sender stops trying them directly. Relays hold envelopes only,
+never blobs: a file in mail that arrives this way is fetched later from the sender's device or
+another own device.
 
 ### 9.5 How long mail waits
 
@@ -957,7 +992,7 @@ every 6 hours. Vector: `relay_list`.
 | `dns` + `dns` URL | pkarr address lookup (§6.4) |
 | `qad` | QUIC address discovery on UDP 7842 |
 
-A relay advertises what it supports at `GET /veasna/v1/caps`. The old path, `/imcloud/v1/caps`,
+A relay advertises what it supports at `GET /imcloud/v1/caps`. The old path, `/imcloud/v1/caps`,
 stays.
 
 ## 11. Limits
@@ -998,6 +1033,7 @@ HLC (§4.1) keeps a device's own envelopes in order even when its clock steps ba
 
 | Date | Change |
 |---|---|
+| 2026-12-11 | §9 written out from veasna-relay's protocol: passes are HKDF-derived from the root seed (not random), the session and frame fields, `ack` rides on `fetch`; `mailbox` vector. |
 | 2026-12-11 | §6.4 close the old connections of a device that dials in from a new address (it restarted). Found while sending the first file from Lite to ImCloud. |
 | 2026-12-11 | §3.3 a request from an approved root is answered with a fresh accept; §6.4 dial back the address a device dialed in from; §4.5 `delivery_report` fields explained. Found by the first Lite ↔ ImCloud P2P test. |
 | 2026-12-11 | §3.1 card vectors (`cards`). |

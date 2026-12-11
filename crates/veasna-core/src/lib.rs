@@ -23,6 +23,7 @@ use veasna_proto::envelope::{self, Envelope, Kind, Seal};
 use veasna_proto::identity::{
     DAY_MS, DeviceCert, DeviceKeys, PublicKey, Revocation, RootKey, dm_conv_uid, mailbox_tag, phrase_to_seed,
 };
+use veasna_proto::mailbox::{self, MailboxAddr, MailboxHelper};
 use veasna_proto::{card, identity};
 use zeroize::Zeroizing;
 
@@ -147,6 +148,19 @@ pub enum Event {
 pub struct Outgoing {
     pub device_sign_pub: PublicKey,
     pub root: PublicKey,
+    pub envelopes: Vec<Envelope>,
+}
+
+/// A contact's relay mailboxes and the pass they gave us.
+pub type ContactMailboxes = (Vec<MailboxAddr>, Zeroizing<[u8; 32]>);
+
+/// Envelopes for one contact that its devices could not take directly: leave them in one of its
+/// relay mailboxes (PROTOCOL §9.4).
+#[derive(Clone, Debug)]
+pub struct MailOut {
+    pub root: PublicKey,
+    pub mailboxes: Vec<MailboxAddr>,
+    pub pass_seed: Zeroizing<[u8; 32]>,
     pub envelopes: Vec<Envelope>,
 }
 
@@ -432,6 +446,7 @@ impl Core {
             b.contact_accept = Some(ContactAccept { certs_hex: vec![hex::encode(self.cert.to_bytes())] })
         });
         self.send(root, Kind::Edit, &body, false, now_ms)?;
+        self.send_helper(root, now_ms)?;
         Ok(())
     }
 
@@ -651,6 +666,7 @@ impl Core {
                             now_ms,
                         )?;
                         self.send_accept(&sender, now_ms)?;
+                        self.send_helper(&sender, now_ms)?;
                         Ok(Event::ContactAccepted { root_hex: peer_hex })
                     }
                     // Already approved, but the other side still thinks its request is waiting (for
@@ -674,8 +690,28 @@ impl Core {
                 self.import_certs(&sender, &acc.certs_hex, now_ms)?;
                 if state == Some(ContactState::RequestedOut) {
                     self.upsert_contact(&sender, None, ContactState::Approved, "", now_ms)?;
+                    self.send_helper(&sender, now_ms)?;
                     return Ok(Event::ContactAccepted { root_hex: peer_hex });
                 }
+            }
+            if let Some(h) = &body.mailbox_helper
+                && sender != me
+                && state == Some(ContactState::Approved)
+            {
+                self.note_contact_mailboxes(&sender, h)?;
+                return Ok(Event::Ignored);
+            }
+            if let Some(r) = &body.delivery_report
+                && sender != me
+            {
+                // Their device has our messages: the delivered tick, whichever route they took.
+                for item in r.items.iter().take(MAX_REPORT_ITEMS) {
+                    self.store.db.execute(
+                        "UPDATE messages SET delivered = 1 WHERE env_id = ?1 AND outgoing = 1 AND conv = ?2",
+                        params![item.env_id, &opened.conv_uid[..]],
+                    )?;
+                }
+                return Ok(Event::Ignored);
             }
             return Ok(Event::Ignored);
         }
@@ -1054,6 +1090,190 @@ impl Core {
                 b.blob.map(|r| r.sha256_hex.to_ascii_lowercase())
             })
             .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit())))
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Relay mailboxes (PROTOCOL §9)
+
+    /// The relay mailboxes this account uses (at most 2). When the list changes, every approved
+    /// contact is told, each with its own pass.
+    pub fn set_own_mailboxes(&mut self, list: &[MailboxAddr], now_ms: i64) -> Result<()> {
+        let list: Vec<MailboxAddr> = list.iter().take(mailbox::MAX_MAILBOXES).cloned().collect();
+        let json = serde_json::to_vec(&list).map_err(|_| Error::Invalid("mailboxes"))?;
+        if self.store.meta("own_mailboxes")?.as_deref() == Some(&json[..]) {
+            return Ok(());
+        }
+        self.store.set_meta("own_mailboxes", &json)?;
+        for root in self.approved_roots()? {
+            self.send_helper(&root, now_ms)?;
+        }
+        Ok(())
+    }
+
+    /// The relay mailboxes this account uses.
+    pub fn own_mailboxes(&self) -> Result<Vec<MailboxAddr>> {
+        Ok(self
+            .store
+            .meta("own_mailboxes")?
+            .and_then(|j| serde_json::from_slice(&j).ok())
+            .unwrap_or_default())
+    }
+
+    /// The public halves of the passes of every approved contact: what a mailbox registration
+    /// lists (§9.2).
+    pub fn own_passes(&self) -> Result<Vec<String>> {
+        Ok(self
+            .approved_roots()?
+            .iter()
+            .map(|r| hex::encode(mailbox::pass_public(&mailbox::pass_seed(&self.root, r))))
+            .collect())
+    }
+
+    /// Tells one contact where our mail waits, with the pass made for them.
+    fn send_helper(&mut self, to: &PublicKey, now_ms: i64) -> Result<()> {
+        let list = self.own_mailboxes()?;
+        if list.is_empty() {
+            return Ok(());
+        }
+        let helper = MailboxHelper {
+            updated_ms: now_ms,
+            relay_mailboxes: list,
+            pass_hex: hex::encode(&mailbox::pass_seed(&self.root, to)[..]),
+            ..MailboxHelper::default()
+        };
+        self.send(to, Kind::Edit, &Body::note(|b| b.mailbox_helper = Some(helper)), false, now_ms)?;
+        Ok(())
+    }
+
+    fn note_contact_mailboxes(&mut self, root: &PublicKey, h: &MailboxHelper) -> Result<()> {
+        let older: Option<i64> = self
+            .store
+            .db
+            .query_row("SELECT updated_ms FROM contact_mailboxes WHERE root = ?1", params![&root[..]], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if older.is_some_and(|t| t >= h.updated_ms) {
+            return Ok(());
+        }
+        let list: Vec<MailboxAddr> = h
+            .relay_mailboxes
+            .iter()
+            .filter(|m| m.endpoint_id_hex.len() == 64 && m.relay_url.parse::<iroh::RelayUrl>().is_ok())
+            .take(mailbox::MAX_MAILBOXES)
+            .cloned()
+            .collect();
+        let mut seed = Zeroizing::new([0u8; 32]);
+        if hex::decode_to_slice(&h.pass_hex, &mut seed[..]).is_err() {
+            seed.fill(0);
+        }
+        self.store.db.execute(
+            "INSERT INTO contact_mailboxes (root, mailboxes, pass_seed, updated_ms) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(root) DO UPDATE SET mailboxes = ?2,
+                 pass_seed = CASE WHEN ?3 = zeroblob(32) THEN pass_seed ELSE ?3 END, updated_ms = ?4",
+            params![
+                &root[..],
+                serde_json::to_string(&list).unwrap_or_else(|_| "[]".into()),
+                &seed[..],
+                h.updated_ms
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Where a contact's mail waits, and the pass they gave us, if both are known.
+    pub fn contact_mailboxes(&self, root: &PublicKey) -> Result<Option<ContactMailboxes>> {
+        let row: Option<(String, Vec<u8>)> = self
+            .store
+            .db
+            .query_row(
+                "SELECT mailboxes, pass_seed FROM contact_mailboxes WHERE root = ?1",
+                params![&root[..]],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((json, seed)) = row else { return Ok(None) };
+        let list: Vec<MailboxAddr> = serde_json::from_str(&json).unwrap_or_default();
+        let seed = Zeroizing::new(key32(&seed)?);
+        if list.is_empty() || seed.iter().all(|b| *b == 0) {
+            return Ok(None);
+        }
+        Ok(Some((list, seed)))
+    }
+
+    /// Mail that failed to reach a contact's devices directly at least once, for contacts whose
+    /// relay mailbox we know (§9.4). Grouped by contact, each envelope once.
+    pub fn due_for_mailbox(&self, now_ms: i64) -> Result<Vec<MailOut>> {
+        let me = self.root();
+        let mut st = self.store.db.prepare(
+            "SELECT DISTINCT o.root, e.json FROM outbox o JOIN envelopes e ON e.env_id = o.env_id
+             WHERE o.attempts > 0 AND o.next_at_ms <= ?1 + 3600000 ORDER BY o.root, e.hlc_ms",
+        )?;
+        let rows: Vec<(Vec<u8>, String)> =
+            st.query_map(params![now_ms], |r| Ok((r.get(0)?, r.get(1)?)))?.filter_map(|r| r.ok()).collect();
+        drop(st);
+        let mut out: Vec<MailOut> = Vec::new();
+        for (root, json) in rows {
+            let root = key32(&root)?;
+            if root == me {
+                continue;
+            }
+            let Ok(env) = Envelope::from_json(&json) else { continue };
+            if json.len() > mailbox::MAX_MAIL_ENVELOPE {
+                continue;
+            }
+            match out.last_mut() {
+                Some(o) if o.root == root => {
+                    if !o.envelopes.iter().any(|e| e.id == env.id) {
+                        o.envelopes.push(env)
+                    }
+                }
+                _ => {
+                    if let Some((mailboxes, pass_seed)) = self.contact_mailboxes(&root)? {
+                        out.push(MailOut { root, mailboxes, pass_seed, envelopes: vec![env] });
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// These envelopes wait in the contact's relay mailbox now: stop trying its devices directly.
+    pub fn mailboxed(&mut self, root: &PublicKey, env_ids: &[String]) -> Result<()> {
+        let tx = self.store.db.unchecked_transaction()?;
+        for id in env_ids {
+            tx.execute("DELETE FROM outbox WHERE env_id = ?1 AND root = ?2", params![id, &root[..]])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Where fetching from one of our own mailboxes left off.
+    pub fn mail_seq(&self, relay_url: &str) -> Result<u64> {
+        Ok(self
+            .store
+            .meta(&format!("mail_seq:{relay_url}"))?
+            .and_then(|v| v.try_into().ok())
+            .map(u64::from_be_bytes)
+            .unwrap_or(0))
+    }
+
+    pub fn set_mail_seq(&self, relay_url: &str, seq: u64) -> Result<()> {
+        self.store.set_meta(&format!("mail_seq:{relay_url}"), &seq.to_be_bytes())
+    }
+
+    /// The device keys and certificate a mailbox registration needs.
+    pub fn register_sig(&self, relay_id: &PublicKey, challenge: &[u8; 32]) -> [u8; 64] {
+        mailbox::register_sig(&self.dev, relay_id, challenge)
+    }
+
+    fn approved_roots(&self) -> Result<Vec<PublicKey>> {
+        let mut st = self.store.db.prepare("SELECT root FROM contacts WHERE state = ?1")?;
+        let rows: Vec<Vec<u8>> = st
+            .query_map(params![ContactState::Approved.as_str()], |r| r.get(0))?
+            .filter_map(|r| r.ok())
+            .collect();
+        rows.iter().map(|r| key32(r)).collect()
     }
 
     // -----------------------------------------------------------------------------------------
