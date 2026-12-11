@@ -4,6 +4,9 @@ Plain-language notes for people who use or build on veasna-core. Newest first.
 
 ## Unreleased
 
+- Pairing codes work: one device makes an 8-digit code, the other types it, and both become contacts without a further question. The code meets through a relay's pairing slots. `veasna-cli`: `pair`, `pair-join <code>`.
+- The signed relay list is used: the app fetches it (`--relay-list` in `veasna-cli`), learns it from peers, and takes its relays, offline-message relays and pairing relays from it.
+- The loopback test contact, Jassica, is built in: `add_loopback` (`jassica` in `veasna-cli`) asks her to chat; she accepts and answers every message.
 - Offline messages: when a contact's device can't be reached, the message waits in their relay mailbox and arrives when they come back, with the delivered tick once it does. Contacts tell each other where their mailbox is and give each other a pass, so the relay never learns who talks to whom. Works with ImCloud in both directions of the protocol. `veasna-cli run --mailbox URL#ENDPOINT_ID` picks the relay.
 - Files: send a file of up to 64 MiB to a contact (`file <n> <path>` in `veasna-cli`, `save <#>` to keep one that arrived). It travels encrypted, in the same exchange as its message, and works with ImCloud too. Mail for a contact whose app restarted no longer stalls for a minute.
 - Lite and ImCloud now chat with each other over direct P2P: contact request and accept either way, messages both ways, and ImCloud shows the delivered tick for messages Lite received. Lite answers at the address a device dialed in from, answers a repeated contact request with a fresh accept, and sends delivery reports. `veasna-cli` gains `waiting` and shows the root key in `whoami`.

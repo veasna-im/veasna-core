@@ -51,6 +51,10 @@ enum Cmd {
         /// `GET /imcloud/v1/caps` or `/veasna/v1/caps`). Repeat for a second one.
         #[arg(long = "mailbox")]
         mailboxes: Vec<String>,
+        /// Fetch the signed relay list from this `relays.json` URL (repeat for more). Once the
+        /// app has a list, it uses its relays, mailboxes and pairing slots.
+        #[arg(long = "relay-list")]
+        relay_list_urls: Vec<String>,
     },
 }
 
@@ -131,7 +135,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             let core = Core::load(store(&cli.data, false)?).map_err(|e| e.to_string())?;
             println!("{}", core.phrase().as_str());
         }
-        Cmd::Run { relays, port, no_beacon, mailboxes } => {
+        Cmd::Run { relays, port, no_beacon, mailboxes, relay_list_urls } => {
             let core = Core::load(store(&cli.data, false)?).map_err(|e| e.to_string())?;
             let relays = relays
                 .iter()
@@ -154,6 +158,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                     })
                     .collect::<Result<Vec<_>, String>>()?,
                 device_name: "Veasna Lite (command line)".into(),
+                relay_list_urls,
             };
             let node = Node::start(core, cfg).await.map_err(|e| e.to_string())?;
             repl(node).await;
@@ -173,6 +178,10 @@ commands:
   save <#> [folder]       save the file of message # (default: this folder)
   chat <n>                show the last messages with n
   peer <device> <ip:port> tell the app where a device is (when the beacon can't)
+  pair                    make an 8-digit pairing code and wait for the other device
+  pair-join <code>        pair with a code someone read out
+  jassica                 add the loopback test contact, who answers every message
+  relays                  show the signed relay list in use
   waiting                 messages not yet delivered, per device
   whoami                  your name, fingerprint, root key and device
   quit";
@@ -219,6 +228,7 @@ async fn repl(node: Arc<Node>) {
                 Event::FileReady { contact_hex, message_id } => {
                     println!("< [{}] #{message_id} file arrived (save {message_id})", &contact_hex[..8])
                 }
+                Event::RelaysChanged => println!("* a newer relay list arrived; restart to use it"),
                 _ => {}
             }
         }
@@ -232,10 +242,44 @@ async fn repl(node: Arc<Node>) {
     while let Ok(Some(line)) = lines.next_line().await {
         let line = line.trim();
         let (cmd, rest) = line.split_once(' ').unwrap_or((line, ""));
+        // Pairing takes up to 3 minutes: it runs beside the prompt.
+        if cmd == "pair" || cmd == "pair-join" {
+            let (n, code) = (node.clone(), rest.to_string());
+            tokio::spawn(async move {
+                let r = if code.is_empty() {
+                    match n.pair_open().await {
+                        Ok(p) => {
+                            println!("* pairing code {} (valid 3 minutes)", p.code.display());
+                            n.pair_wait(p).await
+                        }
+                        Err(e) => Err(e),
+                    }
+                } else {
+                    n.pair_join(&code).await
+                };
+                match r {
+                    Ok(root) => println!("* paired with {}: you are contacts now", &hex::encode(root)[..8]),
+                    Err(e) => println!("* pairing failed: {e}"),
+                }
+            });
+            continue;
+        }
         let out: Result<(), String> = (|| {
             match cmd {
                 "" => {}
                 "help" => println!("{HELP}"),
+                "jassica" => {
+                    let root = node.add_loopback().map_err(|e| e.to_string())?;
+                    println!("request sent to the loopback test contact {}", &hex::encode(root)[..8]);
+                }
+                "relays" => match node.core().relay_list(now()).map_err(|e| e.to_string())? {
+                    Some(l) => {
+                        for r in l.relays {
+                            println!("{} {} {:?}", r.name, r.url, r.features);
+                        }
+                    }
+                    None => println!("no relay list yet (run with --relay-list URL)"),
+                },
                 "quit" | "exit" => std::process::exit(0),
                 "waiting" => match node.core().due(i64::MAX / 2) {
                     Ok(list) if list.is_empty() => println!("nothing waiting to go out"),

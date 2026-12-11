@@ -40,7 +40,7 @@ frame decoder has run for an hour without a crash.
 - [x] Outbox and delivery loop (wakes on send, on a device coming online, and every 30 s)
 - [x] Files of up to 64 MiB: one blob, `need` and blob frames (§5, §6.2); `file` / `save` in `veasna-cli`
 - [x] Chats with ImCloud over direct P2P (request, accept, messages, files, delivered ticks)
-- [ ] Loopback test account: the "Add Loopback Test" offer and the Jassica switches ([docs/features/loopback-test.md](docs/features/loopback-test.md))
+- [x] Loopback test account: the "Add Loopback Test" offer and the Jassica switches ([docs/features/loopback-test.md](docs/features/loopback-test.md))
 
 **Done when** `veasna-cli` on two laptops can add each other by link and chat on the same Wi-Fi,
 any device can complete a round trip with Jassica,

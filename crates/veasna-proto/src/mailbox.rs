@@ -17,6 +17,12 @@ use zeroize::Zeroizing;
 pub const RELAY_ALPN: &[u8] = b"imcloud/relay/1";
 /// The relay protocol version that adds the mailbox.
 pub const MAILBOX_VERSION: u32 = 2;
+/// The relay protocol version that adds pairing slots (`rendezvous`).
+pub const RENDEZVOUS_VERSION: u32 = 3;
+/// Most messages one side may pass through a pairing slot.
+pub const MAX_RDV_SENDS: usize = 8;
+/// Longest `rdv_wait`.
+pub const MAX_RDV_WAIT_MS: u64 = 30_000;
 /// Largest frame once version 2 is agreed; 16 KiB before.
 pub const MAX_FRAME: usize = 1024 * 1024;
 pub const MAX_FRAME_V1: usize = 16 * 1024;
@@ -201,6 +207,45 @@ pub enum Frame {
         #[serde(default)]
         message: String,
     },
+    /// Opens a pairing slot (veasna-relay PROTOCOL.md, version 3).
+    RdvOpen {},
+    RdvSlot {
+        slot: u16,
+        #[serde(default)]
+        expires_secs: u64,
+    },
+    RdvJoin {
+        slot: u16,
+    },
+    RdvJoined {
+        slot: u16,
+    },
+    RdvSend {
+        slot: u16,
+        data: String,
+    },
+    RdvWait {
+        slot: u16,
+        wait_ms: u64,
+        joined: bool,
+    },
+    RdvData {
+        slot: u16,
+        #[serde(default)]
+        joined: bool,
+        #[serde(default)]
+        items: Vec<String>,
+        /// Why the slot is gone: `done`, `wrong_code`, `cancel`, `timeout`, `left`, `second_join`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        closed: Option<String>,
+    },
+    RdvClose {
+        slot: u16,
+        reason: String,
+    },
+    RdvOk {
+        slot: u16,
+    },
     /// A frame this version doesn't know (another feature of the relay). Never sent.
     #[serde(skip_serializing)]
     Unknown,
@@ -251,6 +296,12 @@ mod tests {
         let w =
             decode_frame(br#"{"t":"welcome","v":2,"features":["mailbox"],"challenge":"ab","ping_secs":25}"#);
         assert!(matches!(w, Ok(Frame::Welcome { v: 2, .. })));
+        assert_eq!(encode_frame(&Frame::RdvOpen {}).expect("open")[4..], *br#"{"t":"rdv_open"}"#);
+        let d =
+            decode_frame(br#"{"t":"rdv_data","slot":482,"joined":true,"items":["QQ=="],"closed":"done"}"#);
+        assert!(
+            matches!(d, Ok(Frame::RdvData { slot: 482, joined: true, ref closed, .. }) if closed.as_deref() == Some("done"))
+        );
     }
 
     #[test]

@@ -53,6 +53,14 @@ impl Relay {
     pub fn has(&self, feature: &str) -> bool {
         self.features.iter().any(|f| f == feature)
     }
+
+    /// The pairing slots this relay hands out (`"450-899"`), when it serves pairing (§3.2).
+    pub fn slots(&self) -> Option<core::ops::RangeInclusive<u16>> {
+        let s = self.rdv_slots.as_ref()?.as_str()?;
+        let (a, b) = s.split_once('-')?;
+        let (a, b): (u16, u16) = (a.trim().parse().ok()?, b.trim().parse().ok()?);
+        (a <= b && b < 1000).then_some(a..=b)
+    }
 }
 
 impl SignedRelayList {
@@ -97,5 +105,27 @@ impl SignedRelayList {
             return Err(Error::FromTheFuture);
         }
         Ok(list)
+    }
+}
+
+#[cfg(test)]
+mod slot_tests {
+    use super::*;
+
+    #[test]
+    fn slot_ranges_are_read_from_the_list() {
+        let mut r = Relay {
+            url: "https://r.example.org/".into(),
+            name: "r".into(),
+            features: vec!["rendezvous".into()],
+            endpoint: None,
+            dns: None,
+            rdv_slots: Some(serde_json::json!("450-899")),
+        };
+        assert_eq!(r.slots(), Some(450..=899));
+        r.rdv_slots = Some(serde_json::json!("9-1"));
+        assert_eq!(r.slots(), None);
+        r.rdv_slots = None;
+        assert_eq!(r.slots(), None);
     }
 }
