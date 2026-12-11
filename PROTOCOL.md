@@ -451,6 +451,9 @@ sig = Ed25519(device_sign, "ImCloud-ContactCard-v2\0" ‖ every byte before sig)
     `http://` was removed, and bit 2 means a trailing `/` was removed.
   - `addr` is `4 ‖ ip(4) ‖ port(u16)` or `6 ‖ ip(16) ‖ port(u16)`.
 
+Vectors: `cards.v1_hex` and `cards.v2_hex` (the same device, relay and public address in both
+layouts; checked against an existing app's parser).
+
 ### 3.2 Pairing code
 
 This is an 8-digit code read aloud or typed: `SSS NNNNN`.
@@ -990,6 +993,7 @@ HLC (§4.1) keeps a device's own envelopes in order even when its clock steps ba
 
 | Date | Change |
 |---|---|
+| 2026-12-11 | §3.1 card vectors (`cards`). |
 | 2026-12-11 | §6.2 / §7.2 frame fields written out exactly: the blob frame carries the hash as 64 hex characters (not 32 bytes), `relay_list` is a JSON string, `ack.accepted` is a count, the dialer pipelines `hello` + `push`; `frames` vector. §2.6: removed a leftover sentence (the newest certificate decides, not the OR of all). |
 | 2026-12-10 | §7.3 same-LAN direct path between own devices (`net_hint`), and the privacy rule for private addresses in cards and hints. |
 | 2026-12-10 | §4.6 profile: name, picture (≤ 512 KB, metadata stripped), reserved `username`; `parts` noted in §5. |

@@ -297,3 +297,102 @@ fn honour_vectors() {
     assert_eq!(identity_fingerprint(&honour::OWNER_ISSUER), "732F-F2E7-A306-A894-62E6-5916");
     assert_eq!(identity_fingerprint(&honour::OWNER_BACKUP_ISSUER), "7664-AF40-917B-55F8-3212-CC7B");
 }
+
+#[test]
+fn frames_vector() {
+    use veasna_proto::frames::{self, Frame, Message};
+    let v = v();
+    let f = &v["frames"];
+    assert_eq!(hex::encode(frames::encode_json(&Message::BlobsDone).expect("enc")), f["blobs_done"]);
+    assert_eq!(hex::encode(frames::encode_json(&Message::Ack { accepted: 1 }).expect("enc")), f["ack_1"]);
+    let empty = bytes(&v["blob"]["empty_file_hex"]);
+    let need = Message::Need { blobs: vec![hex::encode(blob::address(&empty))] };
+    assert_eq!(hex::encode(frames::encode_json(&need).expect("enc")), f["need"]);
+    let bf = frames::encode_blob(&empty).expect("enc");
+    assert_eq!(hex::encode(&bf), f["blob_empty_file"]);
+
+    // Decoding: a stream of frames, split at every byte.
+    let mut stream = bytes(&f["blobs_done"]);
+    stream.extend_from_slice(&bf);
+    for cut in 0..stream.len() {
+        assert!(frames::decode(&stream[..cut.min(4)]).expect("ok").is_none());
+    }
+    let (first, n) = frames::decode(&stream).expect("ok").expect("frame");
+    assert_eq!(first, Frame::Json(Message::BlobsDone));
+    let (second, m) = frames::decode(&stream[n..]).expect("ok").expect("frame");
+    assert_eq!(n + m, stream.len());
+    assert!(matches!(second, Frame::Blob { ref bytes, .. } if *bytes == empty));
+    // Upper-case hex is accepted; a wrong hash, an unknown type and an oversized length are not.
+    let mut upper = bf.clone();
+    upper[5..69].make_ascii_uppercase();
+    assert!(frames::decode(&upper).expect("ok").is_some());
+    let mut wrong = bf.clone();
+    wrong[70] ^= 1;
+    assert!(frames::decode(&wrong).is_err());
+    assert_eq!(frames::decode(&[9, 0, 0, 0, 0]).err(), Some(Error::Unsupported("frame type")));
+    assert_eq!(frames::decode(&[1, 1, 0, 0, 1]).err(), Some(Error::TooLarge));
+    // Unknown messages and unknown fields are tolerated.
+    let j = br#"{"t":"hello","v":1,"cert_hex":"ab","announcements":"x","future":3}"#;
+    let mut fr = vec![1, 0, 0, 0, j.len() as u8];
+    fr.extend_from_slice(j);
+    let (hello, _) = frames::decode(&fr).expect("ok").expect("frame");
+    assert!(
+        matches!(hello, Frame::Json(Message::Hello { v: 1, ref relay_list, .. }) if relay_list.is_empty())
+    );
+    let j = br#"{"t":"from_the_future","x":1}"#;
+    let mut fr = vec![1, 0, 0, 0, j.len() as u8];
+    fr.extend_from_slice(j);
+    assert_eq!(frames::decode(&fr).expect("ok").expect("frame").0, Frame::Json(Message::Unknown));
+}
+
+#[test]
+fn card_vectors() {
+    use std::net::SocketAddr;
+    use veasna_proto::card;
+    let v = v();
+    let (a, b, ac, _) = certs(&v);
+    let relay = "https://relay.example.org/";
+    let addr: SocketAddr = "203.0.113.7:4242".parse().expect("addr");
+    let private = SocketAddr::from(([192, 168, 1, 9], 4242));
+    let hint = card::DeviceHint {
+        device_sign_pub: a.dev.sign_public(),
+        relay: relay.into(),
+        addrs: vec![addr, private],
+    };
+
+    let v1 = card::build_v1("Alice", std::slice::from_ref(&ac), std::slice::from_ref(&hint), &a.dev, T0)
+        .expect("builds");
+    assert_eq!(hex::encode(&v1), v["cards"]["v1_hex"], "the private address is left out");
+    let v2 = card::build_v2("Alice", &ac, &a.dev, relay, &[addr, private], T0 / 1000).expect("builds");
+    assert_eq!(hex::encode(&v2), v["cards"]["v2_hex"]);
+
+    for (raw, version) in [(&v1, 1), (&v2, 2)] {
+        for link in [card::to_link(raw), card::to_link(raw).replace("veasna://", "imcloud://")] {
+            let c = card::parse_link(&link, T0).expect("valid");
+            assert_eq!(c.version, version);
+            assert_eq!(c.root_pub, a.root.public());
+            assert_eq!(c.name, "Alice");
+            assert_eq!(c.certs, vec![ac.clone()]);
+            assert_eq!(c.issued_at_ms, T0);
+            assert_eq!(c.hints, vec![card::DeviceHint { addrs: vec![addr], ..hint.clone() }]);
+        }
+        // Dated ahead, tampered, truncated.
+        assert_eq!(card::parse(raw, T0 - 11 * 60 * 1000).err(), Some(Error::FromTheFuture));
+        let mut t = raw.clone();
+        let at = t.len() - 70;
+        t[at] ^= 1;
+        assert!(card::parse(&t, T0).is_err());
+        assert!(card::parse(&raw[..raw.len() - 1], T0).is_err());
+    }
+    // Expired certificates leave a v1 card without a signer, and make a v2 card invalid.
+    assert!(card::parse(&v1, T0 + 400 * DAY_MS).is_err());
+    assert_eq!(card::parse(&v2, T0 + 400 * DAY_MS).err(), Some(Error::Expired));
+    // A signer outside the card is refused when building.
+    assert!(card::build_v1("Alice", std::slice::from_ref(&ac), &[], &b.dev, T0).is_err());
+    // A never-expiring certificate round-trips through v2 (E = 0).
+    let forever = DeviceCert::issue(&a.root, a.dev.sign_public(), a.dev.enc_public(), 3, T0, 0);
+    let c =
+        card::parse(&card::build_v2("", &forever, &a.dev, "", &[], T0 / 1000).expect("b"), T0).expect("p");
+    assert_eq!(c.certs, vec![forever]);
+    assert!(c.hints.is_empty());
+}

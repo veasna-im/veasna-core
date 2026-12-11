@@ -96,6 +96,51 @@ def seal(kind, conv, mbox, hlc, rid, exp, sign_seed, cert_raw, body_json, cek, p
     return env, sig_input, sig
 
 
+# §3.1
+def card_v1(name, certs, hints, signer_seed, issued):
+    ext = b""
+    for dev, relay, addrs in hints:
+        v = dev + bytes([len(relay)]) + relay.encode() + bytes([len(addrs)])
+        for a in addrs:
+            v += bytes([len(a)]) + a.encode()
+        ext += b"\x02" + struct.pack(">H", len(v)) + v
+    root = certs[0][16:48]
+    b = (b"ICC1" + root + be8(issued) + bytes([len(name.encode())]) + name.encode() + bytes([len(certs)])
+         + b"".join(certs) + struct.pack(">H", len(ext)) + ext + ed_pub(signer_seed))
+    return b + ed_sign(signer_seed, b"ImCloud-ContactCard-v1\0" + b)
+
+
+def varint(v):
+    out = b""
+    while True:
+        byte, v = v & 0x7F, v >> 7
+        if v == 0:
+            return out + bytes([byte])
+        out += bytes([byte | 0x80])
+
+
+def card_v2(name, cert_raw, sign_seed, card_s, relay, addrs):
+    issued = struct.unpack(">q", cert_raw[120:128])[0]
+    expires = struct.unpack(">q", cert_raw[128:136])[0]
+    d = expires - issued
+    e = 0 if expires == 0 else ((d << 1) ^ (d >> 63)) + 1
+    b = (b"\x02" + cert_raw[16:112] + varint(struct.unpack(">Q", cert_raw[112:120])[0]) + varint(issued)
+         + varint(e) + cert_raw[136:200] + varint(card_s) + bytes([len(name.encode())]) + name.encode())
+    flags, rest = 0, relay
+    if rest.startswith("https://"):
+        flags, rest = flags | 1, rest[8:]
+    elif rest.startswith("http://"):
+        flags, rest = flags | 2, rest[7:]
+    if rest.endswith("/"):
+        flags, rest = flags | 4, rest[:-1]
+    v = bytes([flags, len(rest)]) + rest.encode() + bytes([len(addrs)])
+    for ip, port in addrs:
+        v += (b"\x04" if len(ip) == 4 else b"\x06") + ip + struct.pack(">H", port)
+    ext = b"\x02" + varint(len(v)) + v
+    b += varint(len(ext)) + ext
+    return b + ed_sign(sign_seed, b"ImCloud-ContactCard-v2\0" + b)
+
+
 # §6.2
 def frame(ftype, payload):
     return bytes([ftype]) + struct.pack(">I", len(payload)) + payload
@@ -232,6 +277,11 @@ def main():
                          "issuer_pub": ed_pub(hb_issuer).hex(), "hex": honour.hex()},
         "honour_badge_official": {"input": "as honour_badge, but badges 16 (Official check)", "hex": honour16.hex()},
         "reputation": reputation(),
+        "cards": {
+            "input": "alice's device; relay https://relay.example.org/ and 203.0.113.7:4242; card time T0",
+            "v1_hex": card_v1("Alice", [a_cert], [(ed_pub(a_sign), "https://relay.example.org/", ["203.0.113.7:4242"])], a_sign, T0).hex(),
+            "v2_hex": card_v2("Alice", a_cert, a_sign, T0 // 1000, "https://relay.example.org/", [(bytes([203, 0, 113, 7]), 4242)]).hex(),
+        },
         "frames": {
             "input": "compact JSON; the blob frame carries the empty-file blob above",
             "blobs_done": json_frame({"t": "blobs_done"}).hex(),
