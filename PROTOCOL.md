@@ -740,7 +740,9 @@ clock skew. Vector: `beacon`.
 
 Try these in order: the address a device last dialed you from, a fresh `hint` from an earlier `hello`, then the LAN beacon, then device hints
 from the contact card, then a pkarr lookup at relays with the `dns` feature. A device publishes
-its home relay through pkarr and holds a connection to that home relay. *Note:* iroh closes an
+its home relay through pkarr (its home relay only, never its IP addresses) and holds a connection
+to that home relay. The pkarr lookup is what finds a contact whose card has no device hint (an
+ImCloud card that names only a Mini LAN Agent) or who moved to another relay. *Note:* iroh closes an
 idle connection to a non-home relay after 60 s. Keep connections that you reuse warm.
 When a device dials in from an address none of its open connections came from, it restarted:
 close its older connections. Otherwise iroh keeps routing your own dials to it through a dead
@@ -1044,6 +1046,7 @@ HLC (§4.1) keeps a device's own envelopes in order even when its clock steps ba
 
 | Date | Change |
 |---|---|
+| 2026-12-11 | §6.4 pkarr publishes the home relay only; it finds contacts whose card has no device hint. |
 | 2026-12-11 | §3.2 pairing through relay slots step by step; §10 `/relay` URL path, mailbox and slot choice from the list. |
 | 2026-12-11 | §9 written out from veasna-relay's protocol: passes are HKDF-derived from the root seed (not random), the session and frame fields, `ack` rides on `fetch`; `mailbox` vector. |
 | 2026-12-11 | §6.4 close the old connections of a device that dials in from a new address (it restarted). Found while sending the first file from Lite to ImCloud. |

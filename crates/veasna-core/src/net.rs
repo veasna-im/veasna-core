@@ -65,6 +65,8 @@ pub struct Node {
     /// The passes our mailbox sessions registered last; a change restarts them (§9.2).
     passes_seen: Mutex<Vec<String>>,
     mail_wake: Notify,
+    /// Own mailboxes with a registered session now (relay URL).
+    mail_up: Mutex<BTreeSet<String>>,
     events: broadcast::Sender<Event>,
     kick: Notify,
     app: String,
@@ -200,6 +202,29 @@ impl Node {
         if let Some(addr) = cfg.bind {
             b = b.bind_addr(addr).map_err(|e| NetError::Bind(e.to_string()))?;
         }
+        // §6.4: find devices by key at the list's pkarr services, and publish our home relay
+        // there (never our addresses), so a contact whose card has no usable hint, or who moved
+        // to another relay, is still found.
+        let mut lookups = 0;
+        for dns in list
+            .iter()
+            .flat_map(|l| l.relays.iter())
+            .filter(|r| r.has("dns"))
+            .filter_map(|r| r.dns.as_deref())
+        {
+            let Ok(u) = dns.parse::<url::Url>() else { continue };
+            if u.scheme() != "https" {
+                continue;
+            }
+            b = b
+                .address_lookup(
+                    iroh::address_lookup::PkarrPublisher::builder(u.clone())
+                        .addr_filter(iroh::address_lookup::AddrFilter::relay_only()),
+                )
+                .address_lookup(iroh::address_lookup::PkarrResolver::builder(u));
+            lookups += 1;
+        }
+        tracing::debug!("{lookups} address lookup service(s)");
         let endpoint = b.bind().await.map_err(|e| NetError::Bind(e.to_string()))?;
         let (events, _) = broadcast::channel(256);
         let node = Arc::new(Self {
@@ -212,6 +237,7 @@ impl Node {
             inbound: Mutex::new(HashMap::new()),
             passes_seen: Mutex::new(Vec::new()),
             mail_wake: Notify::new(),
+            mail_up: Mutex::new(BTreeSet::new()),
             device_name: cfg.device_name,
         });
         let list: Vec<_> = own_mailboxes.iter().map(|(_, _, m)| m.clone()).collect();
@@ -256,6 +282,26 @@ impl Node {
     }
 
     /// Adds a way to reach a device (from the LAN beacon, a QR code, or a test).
+    /// How this device is connected right now, for the app's status line.
+    pub fn status(&self) -> NetStatus {
+        use iroh::Watcher as _;
+        let homes = self.endpoint.home_relay_status().get();
+        let home = homes.iter().find(|r| r.is_connected()).map(|r| r.url().to_string());
+        let (waiting, relay_list_seq) = {
+            let c = self.core();
+            let waiting = c.due(i64::MAX / 2).map(|d| d.iter().map(|o| o.envelopes.len()).sum()).unwrap_or(0);
+            (waiting, c.relay_list(now_ms()).ok().flatten().map(|l| l.seq))
+        };
+        NetStatus {
+            online: home.is_some(),
+            home_relay: home,
+            relays: homes.len(),
+            mailboxes: self.mail_up.lock().unwrap_or_else(|p| p.into_inner()).len(),
+            waiting,
+            relay_list_seq,
+        }
+    }
+
     pub fn add_addr(&self, device: &PublicKey, addr: TransportAddr) {
         self.addrs.lock().unwrap_or_else(|p| p.into_inner()).entry(*device).or_default().insert(addr);
     }
@@ -1059,6 +1105,7 @@ impl Node {
                 }
                 Err(e) => {
                     tracing::debug!("mailbox {url}: {e}");
+                    self.mail_up.lock().unwrap_or_else(|p| p.into_inner()).remove(url.as_str());
                     backoff = (backoff * 2).min(Duration::from_secs(120));
                 }
             }
@@ -1083,6 +1130,7 @@ impl Node {
             _ => return Err(NetError::Protocol("expected registered".into())),
         };
         tracing::debug!("mailbox {url} registered");
+        self.mail_up.lock().unwrap_or_else(|p| p.into_inner()).insert(url.to_string());
         let registered_at = std::time::Instant::now();
         let key = url.to_string();
         let mut ack: Vec<String> = Vec::new();
@@ -1180,6 +1228,22 @@ impl Node {
         }
         self.kick();
     }
+}
+
+/// How a device is connected (see [`Node::status`]).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct NetStatus {
+    /// Connected to a home relay: contacts on other networks can reach this device.
+    pub online: bool,
+    pub home_relay: Option<String>,
+    /// Relays this device may use.
+    pub relays: usize,
+    /// Own offline-message relays with a live session.
+    pub mailboxes: usize,
+    /// Envelopes waiting to go out (contacts not reached yet).
+    pub waiting: usize,
+    /// The signed relay list in use, if any.
+    pub relay_list_seq: Option<u64>,
 }
 
 /// A pairing slot this device opened, with the code to read out (§3.2).
