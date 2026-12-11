@@ -131,3 +131,47 @@ fn snapshots_from_strangers_and_the_future_are_ignored() {
     carry(&mut a2, &mut a1, T0 + 20);
     assert_eq!(a1.contacts().expect("c")[0].state, ContactState::Approved);
 }
+
+#[test]
+fn a_new_device_gets_the_history_and_files() {
+    let mut a1 = Core::create(store(), "Alice", T0).expect("a1");
+    let mut bob = Core::create(store(), "Bob", T0).expect("bob");
+    friends(&mut a1, &mut bob, T0);
+    a1.send_text(&bob.root(), "one", None, T0 + 10).expect("send");
+    a1.send_file(&bob.root(), b"hello file", "note.txt", "", T0 + 11).expect("file");
+    carry(&mut a1, &mut bob, T0 + 12);
+    bob.send_text(&a1.root(), "two", None, T0 + 13).expect("reply");
+    carry(&mut bob, &mut a1, T0 + 14);
+    assert_eq!(a1.messages(&bob.root(), 10).expect("m").len(), 3);
+
+    let mut a2 = Core::restore(store(), &a1.phrase(), "Alice", T0 + 100).expect("a2");
+    a2.announce_self(T0 + 101).expect("announce");
+    carry(&mut a2, &mut a1, T0 + 102);
+    a1.sync_contacts(T0 + 103).expect("sync");
+    carry(&mut a1, &mut a2, T0 + 104);
+    let a2_cert = a2.cert().clone();
+    let a1_cert = a1.cert().clone();
+
+    // §7.2: a2 offers what it has, a1 answers with what a2 lacks, rewrapped for it.
+    let offer = a2.sync_offer(0).expect("offer");
+    assert_eq!(offer.len(), 1);
+    let (give, want) = a1.sync_answer(&offer, 0, &a2_cert).expect("answer");
+    assert!(want.is_empty() || want.iter().all(|w| !give.iter().any(|g| &g.id == w)));
+    let (n, events) = a2.take_history(&give, T0 + 105);
+    assert!(n >= 3, "{n} {events:?}");
+    let got = a2.messages(&bob.root(), 10).expect("m");
+    let texts: Vec<(&str, bool)> = got.iter().map(|m| (m.text.as_str(), m.outgoing)).collect();
+    assert!(texts.contains(&("one", true)) && texts.contains(&("two", false)), "{texts:?}");
+
+    // The file comes by fetch_blobs.
+    let missing = a2.missing_blobs().expect("missing");
+    assert_eq!(missing.len(), 1);
+    let data = a1.blob(&missing[0].sha256_hex).expect("b").expect("held");
+    a2.store_blob(&missing[0].sha256_hex, &data, T0 + 106).expect("store");
+    assert!(a2.missing_blobs().expect("none").is_empty());
+
+    // Nothing left either way, and a stranger's device gets nothing.
+    let (give, want) = a1.sync_answer(&a2.sync_offer(0).expect("o"), 0, &a2_cert).expect("again");
+    assert!(give.is_empty() && want.is_empty());
+    assert!(bob.sync_answer(&offer, 0, &a1_cert).is_err());
+}

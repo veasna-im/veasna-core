@@ -860,6 +860,11 @@ fetch_blobs {blobs: [{sha256_hex, file_key_hex, file_name}] ≤ 32}  →
   unchanged. The receiver opens and verifies the envelope exactly as if it had been a recipient
   from the start.
 - **Blobs:** the answering device rebuilds them from its decrypted copy (§5).
+- **Which chats:** the DM conversations of approved contacts, by local chat id (§2.5), with every
+  envelope kept for them (messages, edits, deletes, reactions and notes).
+- **When (Lite):** a device dials each other device of its account soon after start and every 10
+  minutes; one that can't be reached is tried again after 2 minutes. An answer carries at most
+  about 12 MiB of envelopes; the rest comes with the next round.
 
 ### 7.3 Same-LAN direct path between own devices
 
@@ -1122,7 +1127,7 @@ HLC (§4.1) keeps a device's own envelopes in order even when its clock steps ba
 
 | Date | Change |
 |---|---|
-| 2026-12-11 | §4.7 device announcements (plaintext `cert` / `revocation` envelopes, `conv_uid` = root); §7.1 written out: own conversation, account-sync key, merge rules; §9.2 the own-root pass and what isn't acknowledged. Checked against an ImCloud device restored from the same 24 words. Vectors `cert_announcement`, `account_sync_x25519_pub`. |
+| 2026-12-11 | §4.7 device announcements (plaintext `cert` / `revocation` envelopes, `conv_uid` = root); §7.1 written out: own conversation, account-sync key, merge rules; §9.2 the own-root pass and what isn't acknowledged. §7.2 which chats and when. Checked against an ImCloud device restored from the same 24 words (it got the whole history from Lite). Vectors `cert_announcement`, `account_sync_x25519_pub`. |
 | 2026-12-11 | §4.5 read marks (`read_up_to_ms` compares with `hlc_ms`) and the notes new contacts send each other; §2.7.5 what Lite reads from the relays. |
 | 2026-12-11 | §6.4 pkarr publishes the home relay only; it finds contacts whose card has no device hint. |
 | 2026-12-11 | §3.2 pairing through relay slots step by step; §10 `/relay` URL path, mailbox and slot choice from the list. |

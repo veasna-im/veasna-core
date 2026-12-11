@@ -8,6 +8,7 @@
 //! Time is always passed in (`now_ms`), so the engine is deterministic under test.
 
 mod error;
+mod history;
 pub mod loopback;
 pub mod net;
 mod own;
