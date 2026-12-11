@@ -391,6 +391,10 @@ impl Core {
         {
             return Ok(Event::ContactsChanged);
         }
+        if let Some(n) = &body.endorsement {
+            let me = self.root();
+            return self.take_endorsement(&me, n, now_ms);
+        }
         Ok(if new_device {
             Event::DevicesChanged { root_hex: hex::encode(self.root()) }
         } else {

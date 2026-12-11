@@ -398,10 +398,26 @@ come from the relays' own records.
 The relay endpoints (ledger, stamps, registrar, badge certificates, leases, directory, reports) are
 specified in veasna-relay's PROTOCOL.md.
 
-**Lite v0.1** reads stamps and badges only: it asks a listed relay with the `reputation` feature
-(`rep_stamp`, `rep_badges`) for its own and its contacts' about every 6 hours and when a profile
-is opened, keeps the valid ones, and passes its own on in `honour_certs` and `rep` notes. A stamp in
-a `rep` note counts only when it is about the sender.
+**Lite v0.1** asks a listed relay with the `reputation` feature (`rep_stamp`, `rep_badges`) for its
+own and its contacts' stamps and badges about every 6 hours and when a profile is opened, keeps the
+valid ones, and passes its own on in `honour_certs` and `rep` notes. A stamp in a `rep` note counts
+only when it is about the sender. It also acts for its holder, in a session where it registered its
+mailbox (preferring one of its own mailbox relays), and does `rep_pow` when the relay answers
+`pow_required`:
+
+- **Standing:** `rep_standing` shows the score, endorsements left and whether a name may be picked.
+- **Endorse:** offered for an approved contact of at least 3 days (counted from when this device
+  saw the approval), once per contact, and only at Trusted or with a badge. The app signs the
+  record with the root, sends `rep_endorse` with its stamp and badge certificates, and only when
+  the relay answers `new` or `duplicate` sends the `endorsement` note to the subject and its own
+  devices. A device keeps endorsements from notes when the record's endorser is the sender and
+  the subject is itself (or, from an own device, the endorser is itself).
+- **`@@name`:** from `rep_standing`'s `may_pick` (`first` or `change` → kind 1, `repick` → kind 3)
+  and `next_name_seq`, it signs the request, sends `rep_name`, checks that the returned certificate
+  names itself and the name it asked for, fetches its new stamp, and sends a `rep` note to every
+  approved contact.
+
+Not yet in Lite: witnessing contacts' names, the directory, `recalc` and the task lease.
 
 Vectors: `reputation` (test owner seed `0x55`×32, so tests trust that key instead of the real one).
 
@@ -1162,6 +1178,7 @@ HLC (§4.1) keeps a device's own envelopes in order even when its clock steps ba
 
 | Date | Change |
 |---|---|
+| 2026-12-11 | §2.7.5 what Lite does for its holder: standing, endorsing (after the relay takes it, then the `endorsement` note) and picking a `@@name`, with `rep_pow` when asked. Endorsement and name records checked against the `reputation` vectors. |
 | 2026-12-11 | §8 linking a new device: no longer a proposal. Two code forms (8 digits, QR link), the `link_request` / `link_grant` messages with `t`, the 4-emoji check and its table, no contact snapshot in the grant (it comes by §7.1), decline closes with `cancel`. Vectors `link`. |
 | 2026-12-11 | §4.7 device announcements (plaintext `cert` / `revocation` envelopes, `conv_uid` = root); §7.1 written out: own conversation, account-sync key, merge rules; §9.2 the own-root pass and what isn't acknowledged. §7.2 which chats and when. Checked against an ImCloud device restored from the same 24 words (it got the whole history from Lite). Vectors `cert_announcement`, `account_sync_x25519_pub`. |
 | 2026-12-11 | §4.5 read marks (`read_up_to_ms` compares with `hlc_ms`) and the notes new contacts send each other; §2.7.5 what Lite reads from the relays. |

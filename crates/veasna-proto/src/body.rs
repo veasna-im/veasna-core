@@ -87,6 +87,17 @@ pub struct RepNote {
     pub confirm: Option<String>,
 }
 
+/// The `endorsement` note (PROTOCOL §2.7.5): an endorsement record with the endorser's evidence.
+/// Sent to the subject, who keeps it, and to the endorser's own devices.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndorsementNote {
+    pub e: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stamp: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badges: Option<Vec<String>>,
+}
+
 fn is_zero(v: &i64) -> bool {
     *v == 0
 }
@@ -168,6 +179,9 @@ pub struct Body {
     /// The sender's score stamp (§2.7.5).
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub rep: Option<RepNote>,
+    /// An endorsement given (§2.7.5).
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub endorsement: Option<EndorsementNote>,
     /// Contacts on all own devices (§7.1).
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub p2p_sync: Option<P2pSync>,

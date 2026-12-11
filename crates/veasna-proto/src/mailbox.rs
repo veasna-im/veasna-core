@@ -261,9 +261,69 @@ pub enum Frame {
         #[serde(default)]
         certs: Vec<String>,
     },
+    /// Proof of work for this session (`reputation` writes by people below Trusted).
+    RepPow {
+        nonce: String,
+    },
+    RepOk {},
+    /// What the holder may see about themselves (needs `register` in this session).
+    RepStanding {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        root: String,
+    },
+    RepStandingOk {
+        standing: RepStanding,
+    },
+    /// An endorsement with its evidence: the endorser's own stamp and badge certificates.
+    RepEndorse {
+        e: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        stamp: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        badges: Vec<String>,
+    },
+    RepResults {
+        #[serde(default)]
+        results: Vec<String>,
+    },
+    /// Ask the registrar for a `@@username` (§2.7.3): `sig` over the name request.
+    RepName {
+        name: String,
+        seq: u16,
+        kind: u8,
+        sig: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        root: String,
+    },
+    RepNameOk {
+        cert: String,
+    },
     /// A frame this version doesn't know (another feature of the relay). Never sent.
     #[serde(skip_serializing)]
     Unknown,
+}
+
+/// What a relay tells the holder about their own reputation (`rep_standing_ok`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RepStanding {
+    pub score: u32,
+    pub level: u8,
+    pub badges: u32,
+    pub flagged: bool,
+    /// Endorsements received: `(record hex, weight)`.
+    pub endorsements: Vec<(String, u32)>,
+    pub grants: u32,
+    /// Endorsements left to give in these 30 days (`None`: no limit, or can't endorse).
+    pub endorsements_left: Option<u32>,
+    pub can_endorse: bool,
+    pub name: Option<String>,
+    pub name_cert: Option<String>,
+    pub witnesses: Vec<String>,
+    /// What name the holder may ask for now: `first`, `change`, `repick` or empty.
+    pub may_pick: String,
+    /// The `seq` the next name request must carry.
+    pub next_name_seq: u16,
 }
 
 /// One relay mailbox: where to put mail for its owner (§9.3).

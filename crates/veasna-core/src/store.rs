@@ -105,6 +105,18 @@ const MIGRATIONS: &[&str] = &[
     CREATE TABLE own_mail (env_id TEXT PRIMARY KEY, put_ms INTEGER NOT NULL DEFAULT 0);
     ALTER TABLE contacts ADD COLUMN sync_ms INTEGER NOT NULL DEFAULT 0;
     "#,
+    // 6: endorsements (PROTOCOL §2.7): given and received, and since when a contact is approved
+    r#"
+    ALTER TABLE contacts ADD COLUMN approved_ms INTEGER NOT NULL DEFAULT 0;
+    UPDATE contacts SET approved_ms = updated_ms WHERE state = 'approved';
+    CREATE TABLE endorsements (
+        endorser BLOB NOT NULL,
+        subject BLOB NOT NULL,
+        raw BLOB NOT NULL,
+        issued_ms INTEGER NOT NULL,
+        PRIMARY KEY (endorser, subject)
+    );
+    "#,
 ];
 
 /// An open store.

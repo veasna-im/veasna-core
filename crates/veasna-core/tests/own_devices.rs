@@ -207,3 +207,44 @@ fn a_linked_device_joins_the_account_and_gets_contacts() {
         "{c:?}"
     );
 }
+
+#[test]
+fn endorsements_wait_three_days_and_reach_the_subject_and_own_devices() {
+    use veasna_core::EndorseState;
+    use veasna_proto::body::EndorsementNote;
+    use veasna_proto::identity::{RootKey, phrase_to_seed};
+    use veasna_proto::rep::Endorsement;
+    let mut alice = Core::create(store(), "Alice", T0).expect("alice");
+    let mut bob = Core::create(store(), "Bob", T0).expect("bob");
+    assert_eq!(bob.endorse_state(&alice.root(), T0).expect("s"), EndorseState::NotContact);
+    friends(&mut alice, &mut bob, T0);
+    assert!(matches!(bob.endorse_state(&alice.root(), T0 + 10).expect("s"), EndorseState::TooSoon { .. }));
+    let later = T0 + 3 * 86_400_000 + 10;
+    assert_eq!(bob.endorse_state(&alice.root(), later).expect("s"), EndorseState::NeedTrusted);
+    assert!(bob.prepare_endorsement(&alice.root(), "", later).is_err());
+
+    // Once a relay took it (the relay checks Bob's standing), Alice and Bob's other device get it.
+    let mut bob2 = Core::restore(store(), &bob.phrase(), "Bob", later).expect("bob2");
+    bob2.announce_self(later).expect("announce");
+    carry(&mut bob2, &mut bob, later + 1);
+    bob.sync_contacts(later + 1).expect("sync");
+    carry(&mut bob, &mut bob2, later + 1);
+    friends_known(&mut bob2, &alice);
+    let bob_root = RootKey::from_seed(&phrase_to_seed(&bob.phrase()).expect("seed"));
+    let e = Endorsement::sign(&bob_root, &alice.root(), later as u64, "met in person").expect("sign");
+    let note = EndorsementNote { e: hex::encode(&e.raw), stamp: None, badges: None };
+    bob.endorsement_taken(&note, later + 2).expect("taken");
+    assert_eq!(bob.endorse_state(&alice.root(), later + 3).expect("s"), EndorseState::Done);
+    carry(&mut bob, &mut alice, later + 4);
+    let got = alice.endorsements_received().expect("received");
+    assert_eq!(got.len(), 1);
+    assert_eq!((got[0].endorser_hex.as_str(), got[0].reason.as_str()), (hex::encode(bob.root()).as_str(), "met in person"));
+    carry(&mut bob, &mut bob2, later + 5);
+    assert_eq!(bob2.endorse_state(&alice.root(), later + 6).expect("s"), EndorseState::Done);
+}
+
+/// Bob's second device learns Alice from the contact snapshot.
+fn friends_known(b2: &mut Core, alice: &Core) {
+    let c = b2.contacts().expect("contacts");
+    assert!(c.iter().any(|c| c.root_hex == hex::encode(alice.root())), "{c:?}");
+}
