@@ -1,0 +1,418 @@
+//! The direct transport: one iroh endpoint per device, the §6.2 exchange, and the delivery
+//! loop. PROTOCOL §6.1 and §6.2; ARCHITECTURE.md §5.
+//!
+//! [`Node`] owns the [`Core`] behind a mutex. The engine stays synchronous; this module does the
+//! waiting.
+
+use crate::{Core, Event};
+use iroh::endpoint::{Connection, RecvStream, SendStream, presets};
+use iroh::{Endpoint, EndpointAddr, RelayMap, RelayMode, RelayUrl, SecretKey, TransportAddr};
+use std::collections::{BTreeSet, HashMap};
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+use tokio::sync::{Notify, broadcast};
+use veasna_proto::frames::{self, Frame, Hint, Message};
+use veasna_proto::identity::{DeviceCert, PublicKey};
+
+/// The ALPN of the direct transport (PROTOCOL §6.1).
+pub const ALPN: &[u8] = b"imcloud/p2p/1";
+const IO_TIMEOUT: Duration = Duration::from_secs(30);
+const DIAL_TIMEOUT: Duration = Duration::from_secs(12);
+const TICK: Duration = Duration::from_secs(30);
+
+/// How the endpoint reaches the world.
+#[derive(Clone, Debug, Default)]
+pub struct NetConfig {
+    /// Relays from the signed relay list (§10), plus any the user added. Empty: no relay at all
+    /// (LAN and direct addresses only). Plain public iroh relays are never used by default.
+    pub relays: Vec<RelayUrl>,
+    /// Bind to this IPv4 address and port (port 0 = any).
+    pub bind: Option<SocketAddr>,
+    /// The app's version, sent in `hello` (§6.2).
+    pub app: String,
+}
+
+/// A running device: the engine, its endpoint and its background tasks.
+pub struct Node {
+    core: Mutex<Core>,
+    endpoint: Endpoint,
+    /// Fresh dial hints from `hello` / `hello_ok` and from the app (beacon, tests).
+    addrs: Mutex<HashMap<PublicKey, BTreeSet<TransportAddr>>>,
+    events: broadcast::Sender<Event>,
+    kick: Notify,
+    app: String,
+}
+
+/// Why a network step failed. Delivery failures are retried; they never reach the UI as errors.
+#[derive(Debug, thiserror::Error)]
+pub enum NetError {
+    #[error("bind: {0}")]
+    Bind(String),
+    #[error("connect: {0}")]
+    Connect(String),
+    #[error("i/o: {0}")]
+    Io(String),
+    #[error("refused: {0}")]
+    Refused(String),
+    #[error("protocol: {0}")]
+    Protocol(String),
+    #[error("timed out")]
+    Timeout,
+}
+
+type NetResult<T> = Result<T, NetError>;
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn io<E: std::fmt::Display>(e: E) -> NetError {
+    NetError::Io(e.to_string())
+}
+
+async fn timed<T>(f: impl std::future::Future<Output = NetResult<T>>) -> NetResult<T> {
+    tokio::time::timeout(IO_TIMEOUT, f).await.map_err(|_| NetError::Timeout)?
+}
+
+async fn write_msg(send: &mut SendStream, m: &Message) -> NetResult<()> {
+    let bytes = frames::encode_json(m).map_err(|e| NetError::Protocol(e.to_string()))?;
+    send.write_all(&bytes).await.map_err(io)
+}
+
+async fn read_frame(recv: &mut RecvStream) -> NetResult<Frame> {
+    let mut h = [0u8; frames::HEADER];
+    recv.read_exact(&mut h).await.map_err(io)?;
+    let (t, len) = frames::read_header(&h).map_err(|e| NetError::Protocol(e.to_string()))?;
+    let mut payload = vec![0u8; len];
+    recv.read_exact(&mut payload).await.map_err(io)?;
+    frames::decode_payload(t, payload).map_err(|e| NetError::Protocol(e.to_string()))
+}
+
+async fn read_msg(recv: &mut RecvStream) -> NetResult<Message> {
+    match read_frame(recv).await? {
+        Frame::Json(m) => Ok(m),
+        Frame::Blob { .. } => Err(NetError::Protocol("unexpected blob".into())),
+    }
+}
+
+fn endpoint_id(key: &PublicKey) -> NetResult<iroh::EndpointId> {
+    iroh::PublicKey::from_bytes(key).map_err(|e| NetError::Protocol(e.to_string()))
+}
+
+impl Node {
+    /// Binds the endpoint with the device signing key and starts the accept and delivery loops.
+    pub async fn start(core: Core, cfg: NetConfig) -> NetResult<Arc<Self>> {
+        let secret = SecretKey::from_bytes(&core.endpoint_secret());
+        let relay_mode = if cfg.relays.is_empty() {
+            RelayMode::Disabled
+        } else {
+            let map = RelayMap::empty();
+            for url in &cfg.relays {
+                map.insert(url.clone(), Arc::new(iroh::RelayConfig::new(url.clone(), None)));
+            }
+            RelayMode::Custom(map)
+        };
+        let mut b = Endpoint::builder(presets::Minimal)
+            .secret_key(secret)
+            .relay_mode(relay_mode)
+            .alpns(vec![ALPN.to_vec()]);
+        if let Some(addr) = cfg.bind {
+            b = b.bind_addr(addr).map_err(|e| NetError::Bind(e.to_string()))?;
+        }
+        let endpoint = b.bind().await.map_err(|e| NetError::Bind(e.to_string()))?;
+        let (events, _) = broadcast::channel(256);
+        let node = Arc::new(Self {
+            core: Mutex::new(core),
+            endpoint,
+            addrs: Mutex::new(HashMap::new()),
+            events,
+            kick: Notify::new(),
+            app: cfg.app,
+        });
+        tokio::spawn(Self::accept_loop(node.clone()));
+        tokio::spawn(Self::delivery_loop(node.clone()));
+        Ok(node)
+    }
+
+    /// The engine. Hold the guard briefly: the network tasks share it.
+    pub fn core(&self) -> MutexGuard<'_, Core> {
+        self.core.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Events for the UI (messages, requests, accepts).
+    pub fn subscribe(&self) -> broadcast::Receiver<Event> {
+        self.events.subscribe()
+    }
+
+    /// This device's endpoint id and current addresses.
+    pub fn addr(&self) -> EndpointAddr {
+        self.endpoint.addr()
+    }
+
+    /// The local sockets the endpoint listens on.
+    pub fn bound_sockets(&self) -> Vec<SocketAddr> {
+        self.endpoint.bound_sockets()
+    }
+
+    /// Adds a way to reach a device (from the LAN beacon, a QR code, or a test).
+    pub fn add_addr(&self, device: &PublicKey, addr: TransportAddr) {
+        self.addrs.lock().unwrap_or_else(|p| p.into_inner()).entry(*device).or_default().insert(addr);
+    }
+
+    /// Wakes the delivery loop now (after sending something).
+    pub fn kick(&self) {
+        self.kick.notify_one();
+    }
+
+    /// Stops the endpoint.
+    pub async fn shutdown(&self) {
+        self.endpoint.close().await;
+    }
+
+    fn note_hint(&self, device: &PublicKey, hint: Option<&Hint>) {
+        let Some(h) = hint else { return };
+        let mut set = BTreeSet::new();
+        if let Ok(url) = h.relay.parse::<RelayUrl>() {
+            set.insert(TransportAddr::Relay(url));
+        }
+        for a in h.addrs.iter().take(frames::MAX_HINT_ADDRS) {
+            if let Ok(sa) = a.parse::<SocketAddr>() {
+                set.insert(TransportAddr::Ip(sa));
+            }
+        }
+        if !set.is_empty() {
+            self.addrs.lock().unwrap_or_else(|p| p.into_inner()).entry(*device).or_default().extend(set);
+        }
+    }
+
+    /// The hint we send: our home relay and public addresses only (§6.2, §7.3).
+    fn my_hint(&self) -> Option<Hint> {
+        let addr = self.endpoint.addr();
+        let mut h = Hint::default();
+        for a in &addr.addrs {
+            match a {
+                TransportAddr::Relay(url) if h.relay.is_empty() => h.relay = url.to_string(),
+                TransportAddr::Ip(sa)
+                    if veasna_proto::card::is_public(&sa.ip()) && h.addrs.len() < frames::MAX_HINT_ADDRS =>
+                {
+                    h.addrs.push(sa.to_string())
+                }
+                _ => {}
+            }
+        }
+        (!h.relay.is_empty() || !h.addrs.is_empty()).then_some(h)
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Receiving side
+
+    async fn accept_loop(self: Arc<Self>) {
+        while let Some(incoming) = self.endpoint.accept().await {
+            let node = self.clone();
+            tokio::spawn(async move {
+                let Ok(conn) = incoming.await else { return };
+                if conn.alpn() != ALPN {
+                    return;
+                }
+                while let Ok((send, recv)) = conn.accept_bi().await {
+                    let node = node.clone();
+                    let conn = conn.clone();
+                    tokio::spawn(async move {
+                        if let Err(e) = node.serve(&conn, send, recv).await {
+                            tracing::debug!("serve: {e}");
+                        }
+                    });
+                }
+            });
+        }
+    }
+
+    async fn serve(&self, conn: &Connection, mut send: SendStream, mut recv: RecvStream) -> NetResult<()> {
+        let remote: PublicKey = *conn.remote_id().as_bytes();
+        let Message::Hello { cert_hex, hint, .. } = timed(read_msg(&mut recv)).await? else {
+            return Err(NetError::Protocol("expected hello".into()));
+        };
+        let now = now_ms();
+        let check = DeviceCert::verify_hex(&cert_hex, now, &[])
+            .map_err(|e| e.to_string())
+            .and_then(|c| {
+                if c.device_sign_pub == remote {
+                    Ok(c)
+                } else {
+                    Err("certificate is not for this connection".into())
+                }
+            })
+            .and_then(|c| match self.core().is_blocked(&c.user_root_pub) {
+                Ok(false) => Ok(c),
+                _ => Err("blocked".into()),
+            });
+        let cert = match check {
+            Ok(c) => c,
+            Err(reason) => {
+                let _ = write_msg(&mut send, &Message::Refused { reason: reason.clone() }).await;
+                let _ = send.finish();
+                return Err(NetError::Refused(reason));
+            }
+        };
+        self.note_hint(&remote, hint.as_ref());
+        let mine = hex::encode(self.core().cert().to_bytes());
+        write_msg(
+            &mut send,
+            &Message::HelloOk {
+                cert_hex: mine,
+                relay_list: String::new(),
+                app: self.app.clone(),
+                hint: self.my_hint(),
+            },
+        )
+        .await?;
+        let envelopes = match timed(read_msg(&mut recv)).await? {
+            Message::Push { envelopes } => envelopes,
+            _ => return Err(NetError::Protocol("expected push".into())),
+        };
+        // Files arrive with a later milestone: ask for none, and read to blobs_done.
+        write_msg(&mut send, &Message::Need { blobs: Vec::new() }).await?;
+        loop {
+            match timed(read_frame(&mut recv)).await? {
+                Frame::Json(Message::BlobsDone) => break,
+                Frame::Blob { .. } => {}
+                _ => return Err(NetError::Protocol("expected blobs_done".into())),
+            }
+        }
+        let mut accepted = 0u32;
+        let mut events = Vec::new();
+        {
+            let mut core = self.core();
+            for env in envelopes.iter().take(frames::MAX_PUSH_ENVELOPES) {
+                match core.receive(env, now) {
+                    Ok(Event::Duplicate) => {}
+                    Ok(ev) => {
+                        accepted += 1;
+                        events.push(ev);
+                    }
+                    Err(e) => {
+                        tracing::debug!("envelope {} from {}: {e}", env.id, hex::encode(cert.user_root_pub))
+                    }
+                }
+            }
+            // The device is online: anything waiting for it can go now.
+            let _ = core.wake(&remote);
+        }
+        write_msg(&mut send, &Message::Ack { accepted }).await?;
+        let _ = send.finish();
+        for ev in events {
+            let _ = self.events.send(ev);
+        }
+        self.kick();
+        // Let the ack reach the dialer before the stream is dropped.
+        let _ = tokio::time::timeout(Duration::from_secs(5), send.stopped()).await;
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Sending side
+
+    async fn delivery_loop(self: Arc<Self>) {
+        loop {
+            let due = self.core().due(now_ms()).unwrap_or_default();
+            let mut tasks = Vec::new();
+            for out in due {
+                let node = self.clone();
+                tasks.push(tokio::spawn(async move {
+                    let ids: Vec<String> = out.envelopes.iter().map(|e| e.id.clone()).collect();
+                    let r = node.push(&out.device_sign_pub, &out.root, out.envelopes).await;
+                    let mut core = node.core();
+                    match r {
+                        Ok(_) => {
+                            let _ = core.delivered(&out.device_sign_pub, &ids);
+                        }
+                        Err(e) => {
+                            tracing::debug!("push to {}: {e}", hex::encode(out.device_sign_pub));
+                            let _ = core.retry_later(&out.device_sign_pub, &ids, now_ms());
+                        }
+                    }
+                }));
+            }
+            for t in tasks {
+                let _ = t.await;
+            }
+            tokio::select! {
+                _ = self.kick.notified() => {}
+                _ = tokio::time::sleep(TICK) => {}
+            }
+        }
+    }
+
+    fn dial_addr(&self, device: &PublicKey) -> NetResult<EndpointAddr> {
+        let mut addrs: BTreeSet<TransportAddr> =
+            self.addrs.lock().unwrap_or_else(|p| p.into_inner()).get(device).cloned().unwrap_or_default();
+        if let Ok(Some((relay, ips))) = self.core().card_hint(device) {
+            if let Ok(url) = relay.parse::<RelayUrl>() {
+                addrs.insert(TransportAddr::Relay(url));
+            }
+            addrs.extend(ips.into_iter().map(TransportAddr::Ip));
+        }
+        Ok(EndpointAddr { id: endpoint_id(device)?, addrs })
+    }
+
+    /// One §6.2 exchange: hello + push (+ blobs_done) pipelined, then hello_ok, need, ack.
+    async fn push(
+        &self,
+        device: &PublicKey,
+        root: &PublicKey,
+        envelopes: Vec<veasna_proto::envelope::Envelope>,
+    ) -> NetResult<u32> {
+        let target = self.dial_addr(device)?;
+        let conn = tokio::time::timeout(DIAL_TIMEOUT, self.endpoint.connect(target, ALPN))
+            .await
+            .map_err(|_| NetError::Timeout)?
+            .map_err(|e| NetError::Connect(e.to_string()))?;
+        let (mut send, mut recv) = conn.open_bi().await.map_err(io)?;
+        let cert_hex = hex::encode(self.core().cert().to_bytes());
+        write_msg(
+            &mut send,
+            &Message::Hello {
+                v: 1,
+                cert_hex,
+                relay_list: String::new(),
+                app: self.app.clone(),
+                hint: self.my_hint(),
+            },
+        )
+        .await?;
+        write_msg(&mut send, &Message::Push { envelopes }).await?;
+        write_msg(&mut send, &Message::BlobsDone).await?;
+        let result = timed(async {
+            match read_msg(&mut recv).await? {
+                Message::HelloOk { cert_hex, hint, .. } => {
+                    let c = DeviceCert::verify_hex(&cert_hex, now_ms(), &[])
+                        .map_err(|e| NetError::Protocol(e.to_string()))?;
+                    if c.device_sign_pub != *device
+                        || c.user_root_pub != *root
+                        || conn.remote_id().as_bytes() != device
+                    {
+                        return Err(NetError::Protocol("device key mismatch".into()));
+                    }
+                    self.note_hint(device, hint.as_ref());
+                }
+                Message::Refused { reason } => return Err(NetError::Refused(reason)),
+                _ => return Err(NetError::Protocol("unexpected reply".into())),
+            }
+            let Message::Need { .. } = read_msg(&mut recv).await? else {
+                return Err(NetError::Protocol("expected need".into()));
+            };
+            match read_msg(&mut recv).await? {
+                Message::Ack { accepted } => Ok(accepted),
+                _ => Err(NetError::Protocol("expected ack".into())),
+            }
+        })
+        .await;
+        let _ = send.finish();
+        conn.close(0u32.into(), b"done");
+        result
+    }
+}
