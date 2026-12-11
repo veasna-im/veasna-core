@@ -8,8 +8,10 @@
 
 pub mod beacon;
 pub mod blob;
+pub mod card;
 pub mod envelope;
 mod error;
+pub mod frames;
 pub mod honour;
 pub mod identity;
 pub mod relay_list;

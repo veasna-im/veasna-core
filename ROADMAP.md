@@ -18,9 +18,9 @@ are small, self-contained and covered by test vectors.
 - [x] 🟢 §5 blob encrypt and decrypt
 - [x] 🟢 §10 relay list verify
 - [x] §4 envelope seal, open and rewrap
-- [ ] §3.1 contact cards v1 and v2 (add card vectors to the spec)
+- [x] §3.1 contact cards v1 and v2, links (card vectors added to the spec)
 - [ ] §3.2 pairing handshake (add vectors)
-- [ ] §6.2 / §7.2 frame codec
+- [x] §6.2 / §7.2 frame codec (exact fields in PROTOCOL draft 0.3)
 - [x] §6.3 beacon tag and packet
 - [x] §2.6 honour certificates (verify, the deciding certificate)
 - [ ] §2.7 reputation records
