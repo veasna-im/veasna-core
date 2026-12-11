@@ -26,12 +26,13 @@ allow = [
   "Zlib",
   "CC0-1.0",
   "CDLA-Permissive-2.0",
+  "Unlicense",
 ]
 confidence-threshold = 0.9
 
-# SQLCipher (bundled by libsqlite3-sys) carries SQLite's public-domain blessing and a WTFPL file.
+# SQLCipher (sqlcipher-src, bundled by libsqlite3-sys) carries SQLite's public-domain blessing and a WTFPL file.
 [[licenses.exceptions]]
-crate = "libsqlite3-sys"
+crate = "sqlcipher-src"
 allow = ["blessing", "WTFPL"]
 
 [bans]
