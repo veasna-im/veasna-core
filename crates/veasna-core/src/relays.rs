@@ -14,6 +14,12 @@ fn trusted() -> Vec<[u8; 32]> {
     TRUSTED_RELAY_LIST_KEYS.iter().filter_map(|k| hex::decode(k).ok()?.try_into().ok()).collect()
 }
 
+/// Checks a signed list fetched by a device with no account yet (§8).
+pub fn verify_list(signed_json: &str, now_ms: i64) -> Option<RelayList> {
+    let signed: SignedRelayList = serde_json::from_str(signed_json).ok()?;
+    signed.verify(&trusted(), None, now_ms).ok()
+}
+
 impl Core {
     /// The signed list in use, as it was received (to pass on in `hello`).
     pub fn signed_relay_list(&self) -> Result<Option<String>> {

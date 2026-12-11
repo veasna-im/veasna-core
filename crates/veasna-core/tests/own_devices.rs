@@ -175,3 +175,35 @@ fn a_new_device_gets_the_history_and_files() {
     assert!(give.is_empty() && want.is_empty());
     assert!(bob.sync_answer(&offer, 0, &a1_cert).is_err());
 }
+
+#[test]
+fn a_linked_device_joins_the_account_and_gets_contacts() {
+    use veasna_proto::identity::DeviceKeys;
+    use veasna_proto::link::LinkRequest;
+    let mut a1 = Core::create(store(), "Alice", T0).expect("a1");
+    let mut bob = Core::create(store(), "Bob", T0).expect("bob");
+    friends(&mut a1, &mut bob, T0);
+
+    // §8: the new device sends its keys; a1 approves and grants the account.
+    let dev = DeviceKeys::generate();
+    let req = LinkRequest::new(&dev.sign_public(), &dev.enc_public(), "Laptop", "test");
+    let grant = a1.grant_link(&req, T0 + 100).expect("grant");
+    assert_eq!(a1.own_devices(T0 + 100).expect("devices").len(), 2, "a1 trusts it at once");
+
+    // A grant for other keys is refused.
+    assert!(Core::from_link(store(), &grant, DeviceKeys::generate(), T0 + 101).is_err());
+    let mut a2 = Core::from_link(store(), &grant, dev, T0 + 101).expect("linked");
+    assert_eq!(a2.root(), a1.root());
+    assert_eq!(a2.name(), "Alice");
+
+    // Then §4.7 and §7.1 do the rest.
+    a2.announce_self(T0 + 102).expect("announce");
+    carry(&mut a2, &mut a1, T0 + 103);
+    a1.sync_contacts(T0 + 104).expect("sync");
+    carry(&mut a1, &mut a2, T0 + 105);
+    let c = a2.contacts().expect("contacts");
+    assert!(
+        c.iter().any(|c| c.root_hex == hex::encode(bob.root()) && c.state == ContactState::Approved),
+        "{c:?}"
+    );
+}

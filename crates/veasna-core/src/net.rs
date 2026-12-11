@@ -17,6 +17,7 @@ use veasna_proto::frames::{self, Frame, Hint, Message};
 use veasna_proto::identity::{DeviceCert, PublicKey};
 use veasna_proto::mailbox;
 use veasna_proto::pairing;
+use zeroize::Zeroizing;
 
 /// The ALPN of the direct transport (PROTOCOL §6.1).
 pub const ALPN: &[u8] = b"imcloud/p2p/1";
@@ -772,9 +773,7 @@ impl Node {
                 Message::SyncWanted { envelopes } => {
                     let (n, events) = self.core().take_history(&envelopes, now_ms());
                     write_msg(&mut send, &Message::Ack { accepted: n }).await?;
-                    for ev in events {
-                        let _ = self.events.send(ev);
-                    }
+                    self.history_events(n, events);
                 }
                 Message::FetchBlobs { blobs } => {
                     for w in blobs.iter().take(frames::MAX_FETCH_BLOBS) {
@@ -793,6 +792,23 @@ impl Node {
         let _ = send.finish();
         let _ = tokio::time::timeout(Duration::from_secs(5), send.stopped()).await;
         Ok(())
+    }
+
+    /// Old messages from an own device are not news: one HistoryAdded instead of an event (and a
+    /// notification) for each message. Other events pass on.
+    fn history_events(&self, n: u32, events: Vec<Event>) {
+        if n == 0 {
+            return;
+        }
+        for ev in events {
+            match ev {
+                Event::MessageAdded { .. } | Event::MessageUpdated { .. } | Event::MessagesRead { .. } => {}
+                ev => {
+                    let _ = self.events.send(ev);
+                }
+            }
+        }
+        let _ = self.events.send(Event::HistoryAdded { count: n });
     }
 
     /// The dialing side of a history sync with another device of ours. Returns how many
@@ -850,9 +866,7 @@ impl Node {
             _ => return Err(NetError::Protocol("expected sync_reply".into())),
         };
         let (got, events) = self.core().take_history(&envelopes, now_ms());
-        for ev in events {
-            let _ = self.events.send(ev);
-        }
+        self.history_events(got, events);
         let give = self.core().sync_give(&want, &peer).map_err(|e| NetError::Protocol(e.to_string()))?;
         if !give.is_empty() {
             write_msg(&mut send, &Message::SyncWanted { envelopes: give }).await?;
@@ -936,15 +950,8 @@ impl Node {
 
     /// Fetches the list soon after start, then every 6 hours.
     async fn relay_list_loop(self: Arc<Self>, bootstrap: Vec<String>) {
-        let client = match iroh::tls::CaTlsConfig::embedded().client_config(iroh::tls::default_provider()) {
-            Ok(tls) => match reqwest::Client::builder()
-                .tls_backend_preconfigured(tls)
-                .timeout(Duration::from_secs(20))
-                .build()
-            {
-                Ok(c) => c,
-                Err(e) => return tracing::warn!("relay list fetch off: {e}"),
-            },
+        let client = match list_client() {
+            Ok(c) => c,
             Err(e) => return tracing::warn!("relay list fetch off: {e}"),
         };
         tokio::time::sleep(Duration::from_secs(2)).await;
@@ -1181,80 +1188,12 @@ impl Node {
         let slot = code.slot;
         let mut joined = role == pairing::Role::Joiner;
         let mut inbox: std::collections::VecDeque<String> = Default::default();
-        // Waits for the next message from the other side (or, for the creator, the join).
-        async fn next(
-            s: &mut RelaySessionV2,
-            slot: u16,
-            joined: &mut bool,
-            inbox: &mut std::collections::VecDeque<String>,
-            deadline: tokio::time::Instant,
-            want_join_only: bool,
-        ) -> NetResult<Option<String>> {
-            loop {
-                if want_join_only && *joined {
-                    return Ok(None);
-                }
-                if !want_join_only && let Some(m) = inbox.pop_front() {
-                    return Ok(Some(m));
-                }
-                if tokio::time::Instant::now() >= deadline {
-                    return Err(NetError::Pairing("The code expired. Make a new one.".into()));
-                }
-                s.write(&mailbox::Frame::RdvWait {
-                    slot,
-                    wait_ms: mailbox::MAX_RDV_WAIT_MS,
-                    joined: *joined,
-                })
-                .await?;
-                match s
-                    .inner
-                    .read_within(IO_TIMEOUT + Duration::from_millis(mailbox::MAX_RDV_WAIT_MS))
-                    .await?
-                {
-                    mailbox::Frame::RdvData { joined: j, items, closed, .. } => {
-                        *joined |= j;
-                        inbox.extend(items);
-                        if inbox.is_empty() && !(want_join_only && *joined) {
-                            match closed.as_deref() {
-                                None => {}
-                                Some("wrong_code") => {
-                                    return Err(NetError::Pairing(
-                                        "The code didn't match. Check it and try again with a new code."
-                                            .into(),
-                                    ));
-                                }
-                                Some("timeout") => {
-                                    return Err(NetError::Pairing(
-                                        "The code expired. Make a new one.".into(),
-                                    ));
-                                }
-                                Some("second_join") => {
-                                    return Err(NetError::Pairing(
-                                        "Someone else tried this code too, so it was closed. Make a new one."
-                                            .into(),
-                                    ));
-                                }
-                                Some(_) => {
-                                    return Err(NetError::Pairing(
-                                        "The other device stopped pairing.".into(),
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                    mailbox::Frame::Error { code, message } => {
-                        return Err(NetError::Refused(format!("{code}: {message}")));
-                    }
-                    _ => {}
-                }
-            }
-        }
         if role == pairing::Role::Creator {
-            next(s, slot, &mut joined, &mut inbox, deadline, true).await?;
+            rdv_next(s, slot, &mut joined, &mut inbox, deadline, true).await?;
         }
         let (mut hs, mine) = pairing::Handshake::start(role, &code, place);
         s.write(&mailbox::Frame::RdvSend { slot, data: mine }).await?;
-        let theirs = next(s, slot, &mut joined, &mut inbox, deadline, false).await?.unwrap_or_default();
+        let theirs = rdv_next(s, slot, &mut joined, &mut inbox, deadline, false).await?.unwrap_or_default();
         hs.finish(&theirs)
             .map_err(|_| NetError::Pairing("The other device sent something unexpected.".into()))?;
         let my_link = {
@@ -1268,7 +1207,8 @@ impl Node {
         };
         let sealed = hs.seal(&my_link).map_err(|e| NetError::Protocol(e.to_string()))?;
         s.write(&mailbox::Frame::RdvSend { slot, data: sealed }).await?;
-        let their_sealed = next(s, slot, &mut joined, &mut inbox, deadline, false).await?.unwrap_or_default();
+        let their_sealed =
+            rdv_next(s, slot, &mut joined, &mut inbox, deadline, false).await?.unwrap_or_default();
         let link = hs.open(&their_sealed).map_err(|_| {
             NetError::Pairing("The code didn't match. Check it and try again with a new code.".into())
         })?;
@@ -1297,30 +1237,7 @@ impl Node {
         version: u32,
         feature: &str,
     ) -> NetResult<RelaySessionV2> {
-        let target =
-            EndpointAddr { id: endpoint_id(relay_id)?, addrs: [TransportAddr::Relay(url.clone())].into() };
-        let conn = tokio::time::timeout(DIAL_TIMEOUT, self.endpoint.connect(target, mailbox::RELAY_ALPN))
-            .await
-            .map_err(|_| NetError::Timeout)?
-            .map_err(|e| NetError::Connect(e.to_string()))?;
-        let (send, recv) = conn.open_bi().await.map_err(io)?;
-        let mut s = RelaySession { conn, send, recv, v2: false };
-        s.write(&mailbox::Frame::Hello { v: version }).await?;
-        match s.read().await? {
-            mailbox::Frame::Welcome { v, features, challenge }
-                if v >= 2 && features.iter().any(|f| f == feature) =>
-            {
-                s.v2 = true;
-                let mut c = [0u8; 32];
-                if hex::decode_to_slice(&challenge, &mut c).is_err() && feature == "mailbox" {
-                    return Err(NetError::Protocol("bad challenge".into()));
-                }
-                Ok(s.with_challenge(c))
-            }
-            mailbox::Frame::Welcome { .. } => Err(NetError::Refused(format!("this relay has no {feature}"))),
-            mailbox::Frame::Error { code, message } => Err(NetError::Refused(format!("{code}: {message}"))),
-            _ => Err(NetError::Protocol("expected welcome".into())),
-        }
+        open_relay_session(&self.endpoint, url, relay_id, version, feature).await
     }
 
     /// Leaves what this device made for its other devices in its own relay mailbox (§7, §9.2).
@@ -1570,6 +1487,95 @@ pub struct NetStatus {
 }
 
 /// A pairing slot this device opened, with the code to read out (§3.2).
+/// Opens a session with a relay's own endpoint that offers `feature` (veasna-relay PROTOCOL.md).
+async fn open_relay_session(
+    endpoint: &Endpoint,
+    url: &RelayUrl,
+    relay_id: &PublicKey,
+    version: u32,
+    feature: &str,
+) -> NetResult<RelaySessionV2> {
+    let target =
+        EndpointAddr { id: endpoint_id(relay_id)?, addrs: [TransportAddr::Relay(url.clone())].into() };
+    let conn = tokio::time::timeout(DIAL_TIMEOUT, endpoint.connect(target, mailbox::RELAY_ALPN))
+        .await
+        .map_err(|_| NetError::Timeout)?
+        .map_err(|e| NetError::Connect(e.to_string()))?;
+    let (send, recv) = conn.open_bi().await.map_err(io)?;
+    let mut s = RelaySession { conn, send, recv, v2: false };
+    s.write(&mailbox::Frame::Hello { v: version }).await?;
+    match s.read().await? {
+        mailbox::Frame::Welcome { v, features, challenge }
+            if v >= 2 && features.iter().any(|f| f == feature) =>
+        {
+            s.v2 = true;
+            let mut c = [0u8; 32];
+            if hex::decode_to_slice(&challenge, &mut c).is_err() && feature == "mailbox" {
+                return Err(NetError::Protocol("bad challenge".into()));
+            }
+            Ok(s.with_challenge(c))
+        }
+        mailbox::Frame::Welcome { .. } => Err(NetError::Refused(format!("this relay has no {feature}"))),
+        mailbox::Frame::Error { code, message } => Err(NetError::Refused(format!("{code}: {message}"))),
+        _ => Err(NetError::Protocol("expected welcome".into())),
+    }
+}
+
+// Waits for the next message from the other side (or, for the creator, the join).
+async fn rdv_next(
+    s: &mut RelaySessionV2,
+    slot: u16,
+    joined: &mut bool,
+    inbox: &mut std::collections::VecDeque<String>,
+    deadline: tokio::time::Instant,
+    want_join_only: bool,
+) -> NetResult<Option<String>> {
+    loop {
+        if want_join_only && *joined {
+            return Ok(None);
+        }
+        if !want_join_only && let Some(m) = inbox.pop_front() {
+            return Ok(Some(m));
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(NetError::Pairing("The code expired. Make a new one.".into()));
+        }
+        s.write(&mailbox::Frame::RdvWait { slot, wait_ms: mailbox::MAX_RDV_WAIT_MS, joined: *joined })
+            .await?;
+        match s.inner.read_within(IO_TIMEOUT + Duration::from_millis(mailbox::MAX_RDV_WAIT_MS)).await? {
+            mailbox::Frame::RdvData { joined: j, items, closed, .. } => {
+                *joined |= j;
+                inbox.extend(items);
+                if inbox.is_empty() && !(want_join_only && *joined) {
+                    match closed.as_deref() {
+                        None => {}
+                        Some("wrong_code") => {
+                            return Err(NetError::Pairing(
+                                "The code didn't match. Check it and try again with a new code.".into(),
+                            ));
+                        }
+                        Some("timeout") => {
+                            return Err(NetError::Pairing("The code expired. Make a new one.".into()));
+                        }
+                        Some("second_join") => {
+                            return Err(NetError::Pairing(
+                                "Someone else tried this code too, so it was closed. Make a new one.".into(),
+                            ));
+                        }
+                        Some(_) => {
+                            return Err(NetError::Pairing("The other device stopped pairing.".into()));
+                        }
+                    }
+                }
+            }
+            mailbox::Frame::Error { code, message } => {
+                return Err(NetError::Refused(format!("{code}: {message}")));
+            }
+            _ => {}
+        }
+    }
+}
+
 pub struct Pairing {
     pub code: pairing::Code,
     place: pairing::Place,
@@ -1649,5 +1655,293 @@ impl RelaySessionV2 {
     fn close(mut self) {
         let _ = self.inner.send.finish();
         self.inner.conn.close(0u32.into(), b"done");
+    }
+}
+
+fn list_client() -> Result<reqwest::Client, String> {
+    let tls = iroh::tls::CaTlsConfig::embedded()
+        .client_config(iroh::tls::default_provider())
+        .map_err(|e| e.to_string())?;
+    reqwest::Client::builder()
+        .tls_backend_preconfigured(tls)
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Linking a new device (PROTOCOL §8), through a relay's pairing slots
+
+const NO_INTERNET: &str = "Linking needs the internet. Check the connection and try again.";
+
+/// Fetches and checks the signed relay list for a device that has no account yet.
+pub async fn fetch_relay_list(urls: &[String]) -> NetResult<(String, veasna_proto::relay_list::RelayList)> {
+    let client = list_client().map_err(NetError::Connect)?;
+    for u in urls {
+        let Ok(r) = client.get(u).send().await else { continue };
+        if !r.status().is_success() {
+            continue;
+        }
+        let body = r.text().await.unwrap_or_default();
+        if let Some(list) = crate::relays::verify_list(&body, now_ms()) {
+            return Ok((body, list));
+        }
+    }
+    Err(NetError::Pairing(NO_INTERNET.into()))
+}
+
+/// A new device waiting to be linked (§8). Show [`NewDeviceLink::code`], then call
+/// [`NewDeviceLink::finish`].
+pub struct NewDeviceLink {
+    /// What to show: a QR code (`display()` is the link) or the 8 digits.
+    pub code: veasna_proto::link::LinkCode,
+    /// The signed relay list, to keep in the new account's store.
+    pub relay_list_json: String,
+    endpoint: Endpoint,
+    place: pairing::Place,
+    session: RelaySessionV2,
+    dev: veasna_proto::identity::DeviceKeys,
+}
+
+/// What the new device takes away from a link: the grant, its own keys and the relay list.
+/// Make the account with [`Core::from_link`].
+pub struct Linked {
+    pub grant: veasna_proto::link::LinkGrant,
+    pub dev: veasna_proto::identity::DeviceKeys,
+    pub relay_list_json: String,
+}
+
+impl NewDeviceLink {
+    /// Opens a slot at a rendezvous relay from the list at `relay_list_urls`. `qr` makes a QR
+    /// code with a long secret; otherwise an 8-digit code to type.
+    pub async fn open(relay_list_urls: &[String], qr: bool) -> NetResult<Self> {
+        let (relay_list_json, list) = fetch_relay_list(relay_list_urls).await?;
+        let relay = crate::relays::pairing_relay(&list)
+            .ok_or_else(|| NetError::Pairing("No relay offers linking right now.".into()))?;
+        let (url, id) = relay_target(relay)?;
+        let dev = veasna_proto::identity::DeviceKeys::generate();
+        let map = RelayMap::empty();
+        map.insert(url.clone(), Arc::new(iroh::RelayConfig::new(url.clone(), None)));
+        let endpoint = Endpoint::builder(presets::Minimal)
+            .secret_key(SecretKey::from_bytes(&dev.sign_seed()))
+            .relay_mode(RelayMode::Custom(map))
+            .bind()
+            .await
+            .map_err(|e| NetError::Bind(e.to_string()))?;
+        let mut session =
+            open_relay_session(&endpoint, &url, &id, mailbox::RENDEZVOUS_VERSION, "rendezvous").await?;
+        session.write(&mailbox::Frame::RdvOpen {}).await?;
+        let slot = match session.read().await? {
+            mailbox::Frame::RdvSlot { slot, .. } => slot,
+            mailbox::Frame::Error { code, .. } if code == "rate_limited" => {
+                return Err(NetError::Pairing("Too many codes in a short time. Wait a few minutes.".into()));
+            }
+            other => return Err(NetError::Protocol(format!("expected rdv_slot, got {other:?}"))),
+        };
+        let code = if qr {
+            veasna_proto::link::LinkCode::new_qr(slot, id)
+        } else {
+            veasna_proto::link::LinkCode::Digits(pairing::Code::new(slot))
+        };
+        let place = pairing::Place::Relay { endpoint_id_hex: hex::encode(id) };
+        Ok(Self { code, relay_list_json, endpoint, place, session, dev })
+    }
+
+    /// Waits for the existing device, calls `on_check` with the 4 emoji both devices show, and
+    /// waits for the other device's user to approve. `device_name` is what they see.
+    pub async fn finish(
+        self,
+        device_name: &str,
+        app: &str,
+        on_check: impl FnOnce([u8; 4]) + Send,
+    ) -> NetResult<Linked> {
+        let Self { code, relay_list_json, endpoint, place, mut session, dev } = self;
+        let slot = code.slot();
+        let r = async {
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(pairing::CODE_TTL_MS as u64);
+            let mut joined = false;
+            let mut inbox = Default::default();
+            rdv_next(&mut session, slot, &mut joined, &mut inbox, deadline, true).await?;
+            let (mut hs, mine) = pairing::Handshake::start_link(
+                pairing::Role::Creator,
+                slot,
+                code.password().as_bytes(),
+                &place,
+            );
+            session.write(&mailbox::Frame::RdvSend { slot, data: mine }).await?;
+            let theirs = rdv_next(&mut session, slot, &mut joined, &mut inbox, deadline, false)
+                .await?
+                .unwrap_or_default();
+            hs.finish(&theirs)
+                .map_err(|_| NetError::Pairing("The other device sent something unexpected.".into()))?;
+            on_check(hs.sas().unwrap_or_default());
+            let req =
+                veasna_proto::link::LinkRequest::new(&dev.sign_public(), &dev.enc_public(), device_name, app);
+            let json = serde_json::to_string(&req).map_err(|e| NetError::Protocol(e.to_string()))?;
+            let sealed = hs.seal(&json).map_err(|e| NetError::Protocol(e.to_string()))?;
+            session.write(&mailbox::Frame::RdvSend { slot, data: sealed }).await?;
+            let sealed_grant = rdv_next(&mut session, slot, &mut joined, &mut inbox, deadline, false)
+                .await
+                .map_err(|e| match e {
+                    NetError::Pairing(m) if m.contains("stopped") => {
+                        NetError::Pairing("The other device said no.".into())
+                    }
+                    e => e,
+                })?
+                .unwrap_or_default();
+            let json = Zeroizing::new(
+                hs.open(&sealed_grant)
+                    .map_err(|_| NetError::Pairing("The other device sent something unexpected.".into()))?,
+            );
+            let grant: veasna_proto::link::LinkGrant = serde_json::from_str(&json)
+                .map_err(|_| NetError::Pairing("The other device sent something unexpected.".into()))?;
+            grant.check(&dev.sign_public(), &dev.enc_public(), now_ms()).map_err(|_| {
+                NetError::Pairing("The other device sent an account that doesn't fit.".into())
+            })?;
+            Ok(grant)
+        }
+        .await;
+        let reason = if r.is_ok() { "done" } else { "cancel" };
+        let _ = session.write(&mailbox::Frame::RdvClose { slot, reason: reason.into() }).await;
+        session.close();
+        endpoint.close().await;
+        Ok(Linked { grant: r?, dev, relay_list_json })
+    }
+}
+
+/// A link request an existing device received (§8). Show `device_name` and `check`, then call
+/// [`Node::link_approve`] or [`Node::link_decline`].
+pub struct LinkOffer {
+    pub device_name: String,
+    pub app: String,
+    /// The 4 emoji indexes (veasna_proto::link::EMOJI) the new device shows too.
+    pub check: [u8; 4],
+    request: veasna_proto::link::LinkRequest,
+    hs: pairing::Handshake,
+    session: RelaySessionV2,
+    slot: u16,
+}
+
+impl Node {
+    /// Joins the code a new device shows (a scanned `veasna://link/…` or the 8 digits) and reads
+    /// its request. Nothing is given away until [`Node::link_approve`].
+    pub async fn link_join(&self, code_text: &str) -> NetResult<LinkOffer> {
+        use veasna_proto::link::LinkCode;
+        let code = LinkCode::parse(code_text).map_err(|_| {
+            NetError::Pairing("That isn't a link code. Scan the QR code or type the 8 digits.".into())
+        })?;
+        let list = self
+            .core()
+            .relay_list(now_ms())
+            .ok()
+            .flatten()
+            .ok_or_else(|| NetError::Pairing(NO_INTERNET.into()))?;
+        let relay = match &code {
+            LinkCode::Digits(c) => crate::relays::slot_relay(&list, c.slot),
+            LinkCode::Qr { relay_endpoint, .. } => list.relays.iter().find(|r| {
+                r.has("rendezvous") && r.endpoint.as_deref() == Some(hex::encode(relay_endpoint).as_str())
+            }),
+        }
+        .ok_or_else(|| NetError::Pairing("That code doesn't exist. Check it and try again.".into()))?;
+        let (url, id) = relay_target(relay)?;
+        let place = pairing::Place::Relay { endpoint_id_hex: hex::encode(id) };
+        let slot = code.slot();
+        let mut s = self.relay_session_for(&url, &id, mailbox::RENDEZVOUS_VERSION, "rendezvous").await?;
+        s.write(&mailbox::Frame::RdvJoin { slot }).await?;
+        match s.read().await? {
+            mailbox::Frame::RdvJoined { .. } => {}
+            mailbox::Frame::Error { code: c, .. } if c == "no_such_slot" => {
+                return Err(NetError::Pairing(
+                    "That code has expired or was already used. Make a new one.".into(),
+                ));
+            }
+            mailbox::Frame::Error { code: c, .. } if c == "rate_limited" => {
+                return Err(NetError::Pairing("Too many tries in a short time. Wait a few minutes.".into()));
+            }
+            other => return Err(NetError::Protocol(format!("expected rdv_joined, got {other:?}"))),
+        }
+        let r = async {
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(pairing::CODE_TTL_MS as u64);
+            let mut joined = true;
+            let mut inbox = Default::default();
+            let (mut hs, mine) = pairing::Handshake::start_link(
+                pairing::Role::Joiner,
+                slot,
+                code.password().as_bytes(),
+                &place,
+            );
+            s.write(&mailbox::Frame::RdvSend { slot, data: mine }).await?;
+            let theirs =
+                rdv_next(&mut s, slot, &mut joined, &mut inbox, deadline, false).await?.unwrap_or_default();
+            hs.finish(&theirs)
+                .map_err(|_| NetError::Pairing("The other device sent something unexpected.".into()))?;
+            let sealed =
+                rdv_next(&mut s, slot, &mut joined, &mut inbox, deadline, false).await?.unwrap_or_default();
+            let json = hs.open(&sealed).map_err(|_| {
+                NetError::Pairing("The code didn't match. Check it and try again with a new code.".into())
+            })?;
+            let request: veasna_proto::link::LinkRequest = serde_json::from_str(&json)
+                .map_err(|_| NetError::Pairing("The other device sent something unexpected.".into()))?;
+            request
+                .keys()
+                .map_err(|_| NetError::Pairing("The other device sent something unexpected.".into()))?;
+            Ok((hs, request))
+        }
+        .await;
+        match r {
+            Ok((hs, request)) => Ok(LinkOffer {
+                device_name: request.device_name.clone(),
+                app: request.app.clone(),
+                check: hs.sas().unwrap_or_default(),
+                request,
+                hs,
+                session: s,
+                slot,
+            }),
+            Err(e) => {
+                let reason = match &e {
+                    NetError::Pairing(m) if m.contains("didn't match") => "wrong_code",
+                    _ => "cancel",
+                };
+                let _ = s.write(&mailbox::Frame::RdvClose { slot, reason: reason.into() }).await;
+                s.close();
+                Err(e)
+            }
+        }
+    }
+
+    /// Gives the new device the account: a certificate and the root seed. Call only after the
+    /// user saw the same 4 emoji on both devices and said yes.
+    pub async fn link_approve(&self, offer: LinkOffer) -> NetResult<()> {
+        let LinkOffer { request, hs, mut session, slot, .. } = offer;
+        let r = async {
+            let grant =
+                self.core().grant_link(&request, now_ms()).map_err(|e| NetError::Protocol(e.to_string()))?;
+            let json =
+                Zeroizing::new(serde_json::to_string(&grant).map_err(|e| NetError::Protocol(e.to_string()))?);
+            let sealed = hs.seal(&json).map_err(|e| NetError::Protocol(e.to_string()))?;
+            session.write(&mailbox::Frame::RdvSend { slot, data: sealed }).await?;
+            // Wait until the new device closes (it read the grant), or a short while.
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+            let mut joined = true;
+            let mut inbox = Default::default();
+            let _ = rdv_next(&mut session, slot, &mut joined, &mut inbox, deadline, false).await;
+            Ok(())
+        }
+        .await;
+        let _ = session.write(&mailbox::Frame::RdvClose { slot, reason: "done".into() }).await;
+        session.close();
+        if r.is_ok() {
+            let _ = self.events.send(Event::DevicesChanged { root_hex: hex::encode(self.core().root()) });
+            self.kick();
+        }
+        r
+    }
+
+    /// Says no to a link request.
+    pub async fn link_decline(&self, offer: LinkOffer) {
+        let LinkOffer { mut session, slot, .. } = offer;
+        let _ = session.write(&mailbox::Frame::RdvClose { slot, reason: "cancel".into() }).await;
+        session.close();
     }
 }

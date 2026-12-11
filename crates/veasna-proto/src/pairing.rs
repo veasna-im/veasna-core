@@ -113,6 +113,10 @@ type CardKey = Zeroizing<[u8; 32]>;
 pub struct Handshake {
     role: Role,
     binding: String,
+    /// The HKDF info for a role's key: `<prefix><role>`.
+    info_prefix: &'static str,
+    /// §8 only: the 4-emoji check, once finished.
+    sas: Option<[u8; 4]>,
     spake: Option<Spake2<Ed25519Group>>,
     /// `(own key, their key)` once finished.
     keys: Option<(CardKey, CardKey)>,
@@ -138,10 +142,20 @@ impl Handshake {
     /// Starts the handshake: returns the state and the first message (base64) to send.
     pub fn start(role: Role, code: &Code, place: &Place) -> (Self, String) {
         let binding = format!("{DOMAIN}|{}|{:03}", place.binding(), code.slot);
+        let pw = Zeroizing::new(format!("{:05}", code.secret));
+        Self::start_raw(role, binding, pw.as_bytes(), "ImCloud-Pair-v1 card ")
+    }
+
+    /// Starts the §8 link handshake (`veasna-link-v1`) with the code's password.
+    pub fn start_link(role: Role, slot: u16, password: &[u8], place: &Place) -> (Self, String) {
+        let binding = format!("{}|{}|{slot:03}", crate::link::DOMAIN, place.binding());
+        Self::start_raw(role, binding, password, "veasna-link-v1 ")
+    }
+
+    fn start_raw(role: Role, binding: String, password: &[u8], info_prefix: &'static str) -> (Self, String) {
         let id_a = format!("{binding}|creator");
         let id_b = format!("{binding}|joiner");
-        let pw = Zeroizing::new(format!("{:05}", code.secret));
-        let pw = Password::new(pw.as_bytes());
+        let pw = Password::new(password);
         let (spake, msg) = match role {
             Role::Creator => Spake2::<Ed25519Group>::start_a(
                 &pw,
@@ -154,7 +168,12 @@ impl Handshake {
                 &Identity::new(id_b.as_bytes()),
             ),
         };
-        (Self { role, binding, spake: Some(spake), keys: None }, encode_msg(&msg))
+        (Self { role, binding, info_prefix, sas: None, spake: Some(spake), keys: None }, encode_msg(&msg))
+    }
+
+    /// §8: the 4 emoji indexes (0–63) both devices show, once finished.
+    pub fn sas(&self) -> Option<[u8; 4]> {
+        self.sas
     }
 
     /// Takes the other side's first message and derives both card keys.
@@ -164,10 +183,13 @@ impl Handshake {
         let hk = Hkdf::<Sha256>::new(Some(self.binding.as_bytes()), &k);
         let derive = |r: Role| {
             let mut out = Zeroizing::new([0u8; 32]);
-            let info = format!("{DOMAIN} card {}", r.label());
+            let info = format!("{}{}", self.info_prefix, r.label());
             let _ = hk.expand(info.as_bytes(), out.as_mut());
             out
         };
+        if self.info_prefix.starts_with("veasna-link") {
+            self.sas = Some(crate::link::sas(&k));
+        }
         self.keys = Some((derive(self.role), derive(self.role.other())));
         Ok(())
     }

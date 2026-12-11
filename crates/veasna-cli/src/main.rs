@@ -36,6 +36,19 @@ enum Cmd {
     },
     /// Show the 24 words. Anyone who sees them can be you.
     Phrase,
+    /// Make this a new device of an existing account: shows a code to type (or a QR link with
+    /// `--qr`) on a device that has the account, which approves it (`link-device` there).
+    Link {
+        /// Show a `veasna://link/…` QR link instead of 8 digits.
+        #[arg(long)]
+        qr: bool,
+        /// What the other device calls this one.
+        #[arg(long, default_value = "Veasna Lite (command line)")]
+        device_name: String,
+        /// Where to fetch the signed relay list (repeat for more).
+        #[arg(long = "relay-list", required = true)]
+        relay_list_urls: Vec<String>,
+    },
     /// Go online and chat. Type `help` once it runs.
     Run {
         /// A relay to use (repeat for more). None: LAN and direct addresses only.
@@ -131,6 +144,31 @@ async fn run(cli: Cli) -> Result<(), String> {
                 Core::restore(store(&cli.data, true)?, &phrase, &name, now()).map_err(|e| e.to_string())?;
             println!("Restored. Fingerprint: {}", core.fingerprint());
         }
+        Cmd::Link { qr, device_name, relay_list_urls } => {
+            if store(&cli.data, false).ok().and_then(|s| Core::load(s).ok()).is_some() {
+                return Err("this folder already has an account".into());
+            }
+            let open = veasna_core::net::NewDeviceLink::open(&relay_list_urls, qr)
+                .await
+                .map_err(|e| e.to_string())?;
+            println!(
+                "On the device that has your account, run `link-device {}` (valid 3 minutes).",
+                open.code.display().as_str()
+            );
+            let app = format!("veasna-cli {}", env!("CARGO_PKG_VERSION"));
+            let linked = open
+                .finish(&device_name, &app, |check| {
+                    let (e, n) = veasna_proto::link::sas_text(check);
+                    println!("Check that the other device shows: {e} ({n})");
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+            let mut core = Core::from_link(store(&cli.data, true)?, &linked.grant, linked.dev, now())
+                .map_err(|e| e.to_string())?;
+            let _ = core.offer_relay_list(&linked.relay_list_json, now());
+            println!("Linked as {}. Fingerprint: {}", core.name(), core.fingerprint());
+            println!("Run `veasna-cli --data {} run` to get your contacts and chats.", cli.data.display());
+        }
         Cmd::Phrase => {
             let core = Core::load(store(&cli.data, false)?).map_err(|e| e.to_string())?;
             println!("{}", core.phrase().as_str());
@@ -170,6 +208,9 @@ async fn run(cli: Cli) -> Result<(), String> {
 const HELP: &str = "\
 commands:
   link                    show your contact link
+  link-device <code>      add a new device to your account (its code or QR link)
+  approve-device          give it the account once both show the same 4 emoji
+  decline-device          say no
   add <link> [note]       add someone and send a contact request
   contacts                list contacts and requests (numbered)
   accept <n>              accept request number n
@@ -242,6 +283,11 @@ async fn repl(node: Arc<Node>) {
                 Event::BadgesChanged { root_hex } => {
                     println!("* [{}] badges or level changed", &root_hex[..8])
                 }
+                Event::HistoryAdded { count } => {
+                    println!("* {count} older messages arrived from your other device")
+                }
+                Event::ContactsChanged => println!("* contacts changed on your other device"),
+                Event::DevicesChanged { .. } => println!("* devices changed; see `devices`"),
                 _ => {}
             }
         }
@@ -252,9 +298,44 @@ async fn repl(node: Arc<Node>) {
     };
     println!("online as {name} ({fp}). Type `help`.");
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    let offer: Arc<tokio::sync::Mutex<Option<veasna_core::net::LinkOffer>>> = Default::default();
     while let Ok(Some(line)) = lines.next_line().await {
         let line = line.trim();
         let (cmd, rest) = line.split_once(' ').unwrap_or((line, ""));
+        // Linking a new device (§8): join its code, then approve or decline.
+        if cmd == "link-device" || cmd == "approve-device" || cmd == "decline-device" {
+            let (n, code, offer, cmd) =
+                (node.clone(), rest.trim().to_string(), offer.clone(), cmd.to_string());
+            tokio::spawn(async move {
+                match cmd.as_str() {
+                    "link-device" => match n.link_join(&code).await {
+                        Ok(o) => {
+                            let (e, names) = veasna_proto::link::sas_text(o.check);
+                            println!("* {} ({}) wants to join your account.", o.device_name, o.app);
+                            println!(
+                                "* It should show: {e} ({names}). Same? `approve-device`, else `decline-device`."
+                            );
+                            *offer.lock().await = Some(o);
+                        }
+                        Err(e) => println!("* linking failed: {e}"),
+                    },
+                    "approve-device" => match offer.lock().await.take() {
+                        Some(o) => match n.link_approve(o).await {
+                            Ok(()) => println!("* linked: the new device has your account now"),
+                            Err(e) => println!("* linking failed: {e}"),
+                        },
+                        None => println!("* no device is waiting"),
+                    },
+                    _ => {
+                        if let Some(o) = offer.lock().await.take() {
+                            n.link_decline(o).await;
+                            println!("* declined");
+                        }
+                    }
+                }
+            });
+            continue;
+        }
         // Pairing takes up to 3 minutes: it runs beside the prompt.
         if cmd == "pair" || cmd == "pair-join" {
             let (n, code) = (node.clone(), rest.to_string());
