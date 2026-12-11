@@ -87,6 +87,44 @@ pub struct RepNote {
     pub confirm: Option<String>,
 }
 
+fn is_zero(v: &i64) -> bool {
+    *v == 0
+}
+
+/// One person in an own-device contact snapshot. PROTOCOL §7.1.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct P2pSyncEntry {
+    pub root_hex: String,
+    /// The name they gave themselves.
+    #[serde(default)]
+    pub display_name: String,
+    /// The name this account gave them (empty: none).
+    #[serde(default)]
+    pub contact_name: String,
+    /// In this account's contacts.
+    #[serde(default)]
+    pub contact: bool,
+    #[serde(default)]
+    pub blocked: bool,
+    #[serde(default)]
+    pub approved: bool,
+    #[serde(default)]
+    pub certs_hex: Vec<String>,
+    #[serde(default)]
+    pub updated_ms: i64,
+    /// When a request from them was declined on one of the devices (0: never).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub declined_ms: i64,
+}
+
+/// The own-device contact snapshot. PROTOCOL §7.1. Chat archive marks (`archived`) are not read
+/// by Lite.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct P2pSync {
+    #[serde(default)]
+    pub entries: Vec<P2pSyncEntry>,
+}
+
 /// The body fields Lite v0.1 sends or reads. Everything else is ignored.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Body {
@@ -130,6 +168,9 @@ pub struct Body {
     /// The sender's score stamp (§2.7.5).
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub rep: Option<RepNote>,
+    /// Contacts on all own devices (§7.1).
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub p2p_sync: Option<P2pSync>,
 }
 
 impl Body {

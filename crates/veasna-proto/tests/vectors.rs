@@ -431,3 +431,27 @@ fn score_stamp() {
     bad[20] ^= 1;
     assert!(veasna_proto::rep::ScoreStamp::verify(&bad, &[relay], None).is_err(), "bad signature");
 }
+
+#[test]
+fn certificate_announcement_and_account_sync_key() {
+    let v = v();
+    let (a, _, ac, _) = certs(&v);
+    let root = a.root.public();
+    let t = &v["cert_announcement"];
+    let env =
+        Envelope::announce(Kind::Cert, &ac.to_bytes(), &root, &mailbox_tag(&root), T0).expect("announce");
+    assert_eq!(env.id, t["id"].as_str().expect("id"));
+    assert_eq!(env.to_json(), t["json"].as_str().expect("json"));
+    let back = Envelope::from_json(&env.to_json()).expect("parses");
+    assert_eq!(back.announced().expect("announced"), (Kind::Cert, ac.to_bytes().to_vec()));
+    let mut forged = back.clone();
+    forged.ciphertext.replace_range(0..2, "00");
+    assert!(forged.announced().is_err(), "the id covers the record");
+    assert!(Envelope::announce(Kind::Message, &[], &root, &root, T0).is_err());
+
+    let sync = a.root.account_sync_keys();
+    assert_eq!(
+        hex::encode(sync.enc_public()),
+        v["keys"]["alice"]["account_sync_x25519_pub"].as_str().expect("hex")
+    );
+}

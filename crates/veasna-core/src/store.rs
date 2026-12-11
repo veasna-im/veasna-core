@@ -99,6 +99,12 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX honour_subject ON honour(subject);
     CREATE TABLE stamps (subject BLOB PRIMARY KEY, raw BLOB NOT NULL, issued_ms INTEGER NOT NULL);
     "#,
+    // 5: own devices (PROTOCOL §7): what this device left in its own relay mailbox, and when a
+    // contact entry last changed for own-device sync
+    r#"
+    CREATE TABLE own_mail (env_id TEXT PRIMARY KEY, put_ms INTEGER NOT NULL DEFAULT 0);
+    ALTER TABLE contacts ADD COLUMN sync_ms INTEGER NOT NULL DEFAULT 0;
+    "#,
 ];
 
 /// An open store.

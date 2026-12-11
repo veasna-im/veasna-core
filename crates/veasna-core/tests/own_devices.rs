@@ -1,0 +1,133 @@
+//! Two devices of one account find each other and share contacts (PROTOCOL §4.7, §7.1), with
+//! envelopes carried by hand.
+
+use veasna_core::{ContactState, Core, Event, Store};
+
+const T0: i64 = 1_767_225_600_000;
+
+fn store() -> Store {
+    Store::open(":memory:", &[7; 32]).expect("store")
+}
+
+/// Delivers what `from` queued for `to`'s device, and what it left in the own relay mailbox.
+fn carry(from: &mut Core, to: &mut Core, now: i64) -> Vec<Event> {
+    let mut events = Vec::new();
+    let take = |to: &mut Core, e: &veasna_proto::envelope::Envelope, events: &mut Vec<Event>| match to
+        .receive(e, now)
+        .expect("receive")
+    {
+        Event::Duplicate | Event::Ignored | Event::ProfileChanged { .. } => {}
+        ev => events.push(ev),
+    };
+    for o in from.due(now).expect("due") {
+        let mut ids = Vec::new();
+        for e in &o.envelopes {
+            if o.device_sign_pub == to.cert().device_sign_pub {
+                take(to, e, &mut events);
+                ids.push(e.id.clone());
+            }
+        }
+        from.delivered(&o.device_sign_pub, &ids).expect("delivered");
+    }
+    if from.root() == to.root() {
+        let mail = from.own_mail_due().expect("own mail");
+        for e in &mail {
+            take(to, e, &mut events);
+        }
+        let ids: Vec<String> = mail.iter().map(|e| e.id.clone()).collect();
+        from.own_mailed(&ids, now).expect("mailed");
+    }
+    events
+}
+
+fn friends(a: &mut Core, b: &mut Core, now: i64) {
+    let link = b.card_link("https://relay.example.org/", &[], now).expect("link");
+    a.add_contact(&link, "hi", now).expect("add");
+    carry(a, b, now + 1);
+    b.accept_contact(&a.root(), now + 2).expect("accept");
+    carry(b, a, now + 3);
+    carry(a, b, now + 4);
+}
+
+#[test]
+fn a_restored_device_gets_contacts_and_can_write_to_them() {
+    let mut a1 = Core::create(store(), "Alice", T0).expect("a1");
+    let mut bob = Core::create(store(), "Bob", T0).expect("bob");
+    friends(&mut a1, &mut bob, T0);
+    assert_eq!(a1.contacts().expect("c")[0].state, ContactState::Approved);
+
+    // A second device from the 24 words. It knows nobody yet.
+    let mut a2 = Core::restore(store(), &a1.phrase(), "Alice", T0 + 100).expect("a2");
+    assert_eq!(a2.root(), a1.root());
+    assert!(a2.contacts().expect("c").is_empty());
+    assert_eq!(a2.own_devices(T0 + 100).expect("d").len(), 1);
+
+    // The new device announces itself in the own mailbox; the first one learns it.
+    assert!(a2.announce_self(T0 + 101).expect("announce"));
+    assert!(!a2.announce_self(T0 + 102).expect("not again"), "once per 6 hours");
+    let ev = carry(&mut a2, &mut a1, T0 + 103);
+    assert!(matches!(&ev[..], [Event::DevicesChanged { .. }]), "{ev:?}");
+    let devs = a1.own_devices(T0 + 103).expect("d");
+    assert_eq!(devs.len(), 2);
+    assert!(devs[0].this && !devs[1].this);
+
+    // The first device sends its contacts, sealed to both devices and the account-sync key.
+    assert!(a1.sync_contacts(T0 + 104).expect("sync"));
+    assert!(!a1.sync_contacts(T0 + 105).expect("nothing new"));
+    let ev = carry(&mut a1, &mut a2, T0 + 106);
+    assert!(ev.contains(&Event::ContactsChanged), "{ev:?}");
+    let c = a2.contacts().expect("c");
+    assert_eq!((c.len(), c[0].name.as_str(), c[0].state), (1, "Bob", ContactState::Approved));
+    assert_eq!(a2.own_devices(T0 + 106).expect("d").len(), 2, "learned from the signed note");
+    // What it just took needs no snapshot from it.
+    assert!(!a2.sync_contacts(T0 + 107).expect("no echo"));
+
+    // It can write to Bob at once, and Bob takes it from the new device.
+    a2.send_text(&bob.root(), "from my laptop", None, T0 + 108).expect("send");
+    let ev = carry(&mut a2, &mut bob, T0 + 109);
+    assert!(ev.iter().any(|e| matches!(e, Event::MessageAdded { .. })), "{ev:?}");
+    assert_eq!(bob.messages(&a1.root(), 10).expect("m")[0].text, "from my laptop");
+    // Its copy for the first device shows there as sent by us.
+    carry(&mut a2, &mut a1, T0 + 110);
+    let mine = a1.messages(&bob.root(), 10).expect("m");
+    assert!(mine.iter().any(|m| m.outgoing && m.text == "from my laptop"));
+
+    // Bob learns the new device from its announcement too, so he can write to it.
+    assert!(a2.announce_self(T0 + 111).expect("tell bob"));
+    let ev = carry(&mut a2, &mut bob, T0 + 112);
+    assert!(ev.is_empty() || matches!(&ev[..], [Event::DevicesChanged { .. }]), "{ev:?}");
+    bob.send_text(&a1.root(), "hi both", None, T0 + 113).expect("bob writes");
+    let e2 = carry(&mut bob, &mut a2, T0 + 114);
+    assert!(e2.iter().any(|e| matches!(e, Event::MessageAdded { .. })), "{e2:?}");
+
+    // Blocking on one device blocks on the other.
+    a2.block(&bob.root(), T0 + 200).expect("block");
+    assert!(a2.sync_contacts(T0 + 201).expect("sync"));
+    let ev = carry(&mut a2, &mut a1, T0 + 202);
+    assert!(ev.contains(&Event::ContactsChanged), "{ev:?}");
+    assert_eq!(a1.contacts().expect("c")[0].state, ContactState::Blocked);
+}
+
+#[test]
+fn snapshots_from_strangers_and_the_future_are_ignored() {
+    let mut a1 = Core::create(store(), "Alice", T0).expect("a1");
+    let mut bob = Core::create(store(), "Bob", T0).expect("bob");
+    let mut eve = Core::create(store(), "Eve", T0).expect("eve");
+    friends(&mut a1, &mut bob, T0);
+    friends(&mut eve, &mut bob, T0);
+    // Eve's own snapshot can't reach Alice: it is sealed to Eve's devices only.
+    assert!(eve.sync_contacts(T0 + 10).expect("eve sync"));
+    let mail = eve.own_mail_due().expect("mail");
+    assert!(mail.iter().all(|e| a1.receive(e, T0 + 11).is_err()));
+
+    // A note from Alice's other device dated an hour ahead changes nothing.
+    let mut a2 = Core::restore(store(), &a1.phrase(), "Alice", T0).expect("a2");
+    a2.announce_self(T0 + 1).expect("announce");
+    carry(&mut a2, &mut a1, T0 + 2);
+    let link = bob.card_link("https://relay.example.org/", &[], T0).expect("link");
+    a2.add_contact(&link, "hi", T0 + 3_600_000).expect("add");
+    a2.block(&bob.root(), T0 + 3_600_000).expect("block in the future");
+    a2.sync_contacts(T0 + 3_600_000).expect("sync");
+    carry(&mut a2, &mut a1, T0 + 20);
+    assert_eq!(a1.contacts().expect("c")[0].state, ContactState::Approved);
+}

@@ -572,6 +572,12 @@ impl Node {
                     self.mail_wake.notify_waiters();
                 }
             }
+            if let Err(e) = self.core().announce_self(now_ms()) {
+                tracing::debug!("announce this device: {e}");
+            }
+            if let Err(e) = self.core().sync_contacts(now_ms()) {
+                tracing::debug!("contact snapshot: {e}");
+            }
             let due = self.core().due(now_ms()).unwrap_or_default();
             let mut tasks = Vec::new();
             for out in due {
@@ -599,6 +605,7 @@ impl Node {
             for t in tasks {
                 let _ = t.await;
             }
+            self.put_own_mail().await;
             let mail = self.core().due_for_mailbox(now_ms()).unwrap_or_default();
             for out in mail {
                 let ids: Vec<String> = out.envelopes.iter().map(|e| e.id.clone()).collect();
@@ -1131,6 +1138,27 @@ impl Node {
         }
     }
 
+    /// Leaves what this device made for its other devices in its own relay mailbox (§7, §9.2).
+    async fn put_own_mail(&self) {
+        let out = {
+            let core = self.core();
+            let envelopes = core.own_mail_due().unwrap_or_default();
+            let mailboxes = core.own_mailboxes().unwrap_or_default();
+            if envelopes.is_empty() || mailboxes.is_empty() {
+                return;
+            }
+            crate::MailOut { root: core.root(), mailboxes, pass_seed: core.own_pass_seed(), envelopes }
+        };
+        match self.put_mail(&out).await {
+            Ok(done) if !done.is_empty() => {
+                tracing::debug!("{} envelopes left in our own mailbox", done.len());
+                let _ = self.core().own_mailed(&done, now_ms());
+            }
+            Ok(_) => {}
+            Err(e) => tracing::debug!("own mailbox put: {e}"),
+        }
+    }
+
     /// Leaves envelopes in one of a contact's mailboxes (§9.4). Returns the ids now held there.
     async fn put_mail(&self, out: &crate::MailOut) -> NetResult<Vec<String>> {
         let mut last = NetError::Refused("no mailbox".into());
@@ -1276,10 +1304,21 @@ impl Node {
             };
             if !items.is_empty() {
                 self.take_mail(&items);
+                // Not acknowledged, so they stay for our other devices: certificate
+                // announcements (they expire on the relay) and what this device left there.
+                let core = self.core();
                 ack = items
                     .iter()
+                    .filter(|i| {
+                        !matches!(
+                            i.envelope.get("kind").and_then(|v| v.as_str()),
+                            Some("cert" | "revocation")
+                        )
+                    })
                     .filter_map(|i| i.envelope.get("id").and_then(|v| v.as_str()).map(String::from))
+                    .filter(|id| !core.is_own_mail(id).unwrap_or(false))
                     .collect();
+                drop(core);
             }
             if next_seq > since {
                 let _ = self.core().set_mail_seq(&key, next_seq);
@@ -1297,8 +1336,12 @@ impl Node {
             let mut core = self.core();
             let me = core.root();
             for item in items {
-                let Ok(env) = veasna_proto::envelope::Envelope::from_json(&item.envelope.to_string()) else {
-                    continue;
+                let env = match veasna_proto::envelope::Envelope::from_json(&item.envelope.to_string()) {
+                    Ok(env) => env,
+                    Err(e) => {
+                        tracing::debug!("mail item {} unreadable: {e}", item.seq);
+                        continue;
+                    }
                 };
                 match core.receive(&env, now) {
                     Ok(Event::Duplicate) => {}

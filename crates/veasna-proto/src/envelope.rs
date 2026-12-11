@@ -91,7 +91,11 @@ pub struct Envelope {
     pub hlc_ms: i64,
     pub random_id: i64,
     pub expires_at_ms: i64,
+    /// Empty (and left out) in a plaintext `cert` or `revocation` envelope (§4.7).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recipients: Vec<Recipient>,
+    /// Empty (and left out) in a plaintext `cert` or `revocation` envelope (§4.7).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub payload_nonce: String,
     pub ciphertext: String,
     #[serde(flatten)]
@@ -348,6 +352,56 @@ impl Envelope {
     /// The envelope's kind, if this version knows it.
     pub fn kind(&self) -> Result<Kind> {
         Kind::parse(&self.kind).ok_or(Error::Unsupported("envelope kind"))
+    }
+
+    /// A plaintext announcement of a device certificate or revocation (§4.7): no recipients,
+    /// no nonce, the record's bytes as hex in `ciphertext`. The record is signed by the root,
+    /// so it needs no other signature. `conv_uid` is the account's root key, `mailbox_tag` the
+    /// mailbox it is meant for.
+    pub fn announce(
+        kind: Kind,
+        record: &[u8],
+        root: &[u8; 32],
+        mailbox_tag: &[u8; 32],
+        hlc_ms: i64,
+    ) -> Result<Self> {
+        if !matches!(kind, Kind::Cert | Kind::Revocation) {
+            return Err(Error::Unsupported("announcement kind"));
+        }
+        let mut env = Envelope {
+            v: 1,
+            id: String::new(),
+            kind: kind.as_str().to_string(),
+            conv_uid: hex::encode(root),
+            mailbox_tag: hex::encode(mailbox_tag),
+            hlc_ms,
+            random_id: 0,
+            expires_at_ms: 0,
+            recipients: Vec::new(),
+            payload_nonce: String::new(),
+            ciphertext: hex::encode(record),
+            extra: serde_json::Map::new(),
+        };
+        env.id = env.compute_id()?;
+        Ok(env)
+    }
+
+    /// The record of a plaintext `cert` or `revocation` announcement (§4.7), once its id, kind
+    /// and shape check out. The caller still verifies the record itself (§2.2, §2.3) and that
+    /// its root is `conv_uid`.
+    pub fn announced(&self) -> Result<(Kind, Vec<u8>)> {
+        let kind = self.kind()?;
+        if !matches!(kind, Kind::Cert | Kind::Revocation)
+            || !self.recipients.is_empty()
+            || !self.payload_nonce.is_empty()
+        {
+            return Err(Error::Malformed("not an announcement"));
+        }
+        if self.v != 1 || self.compute_id()? != self.id {
+            return Err(Error::Malformed("announcement id"));
+        }
+        let record = hex::decode(&self.ciphertext).map_err(|_| Error::Malformed("announcement record"))?;
+        Ok((kind, record))
     }
 
     /// Recomputes the id from the fields. PROTOCOL §4.1.

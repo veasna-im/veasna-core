@@ -186,6 +186,7 @@ commands:
   read N                  mark chat N read (the contact's app shows ✓✓)
   profile NAME [PIC|-]    set your name and picture (.jpg/.png; - removes it)
   whois N                 contact N's name, picture, badges and level
+  devices                 this account's devices
   rep [ROOT]              reputation level and badges (yours, or anyone's by root key), from a relay
   waiting                 messages not yet delivered, per device
   whoami                  your name, fingerprint, root key and device
@@ -491,6 +492,11 @@ async fn repl(node: Arc<Node>) {
                     node.core().set_profile(name, change, now()).map_err(|e| e.to_string())?;
                     node.kick();
                     println!("profile saved; approved contacts get it");
+                }
+                "devices" => {
+                    for d in node.core().own_devices(now()).map_err(|e| e.to_string())? {
+                        println!("{}{}", &d.device_hex[..16], if d.this { "  (this device)" } else { "" });
+                    }
                 }
                 "whois" => {
                     let c = pick(&node, rest).ok_or("no such contact")?;
