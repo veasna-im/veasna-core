@@ -59,14 +59,16 @@ Details are in [ARCHITECTURE.md](ARCHITECTURE.md).
 | [docs/GLOSSARY.md](docs/GLOSSARY.md) | Every term used here, in plain words |
 | [docs/adr/](docs/adr/) | Why things are the way they are |
 
-## Building (once code lands)
+## Building
 
 ```bash
 cargo test                     # unit tests + test vectors
-cargo run -p veasna-cli -- --help
 ```
 
-Rust 1.91 or newer.
+Today the workspace holds `crates/veasna-proto`, the pure protocol crate (milestone M1 in
+[ROADMAP.md](ROADMAP.md)). `veasna-cli` arrives with M2.
+
+Rust 1.85 or newer (edition 2024).
 
 ## Licence
 
