@@ -4,6 +4,7 @@ Plain-language notes for people who use or build on veasna-core. Newest first.
 
 ## Unreleased
 
+- The engine (`veasna-core`) keeps an account in an encrypted database: create or restore it from the 24 words, add contacts by link, accept requests, send, edit, delete and react, with an outbox that retries with back-off. Two accounts can already talk when envelopes are carried between them; the network comes next.
 - Pairing codes: two devices swap contact cards with an 8-digit code, and pair with ImCloud apps too.
 - Contact cards (both layouts) and contact links, and the frame codec of the direct transport, with new test vectors that an existing app also reads.
 - First code: the `veasna-proto` crate checks keys, device certificates, revocations, the 24-word phrase, envelopes, file encryption, the relay list, the LAN beacon and honour badges against the test vectors. It builds for WebAssembly too.

@@ -1,0 +1,112 @@
+//! The encrypted SQLite (SQLCipher) store. Internal: no PROTOCOL section.
+//!
+//! Migrations only move forward. Every table is keyed so that the same envelope arriving by two
+//! routes is stored once (ARCHITECTURE.md §4).
+
+use crate::Result;
+use rusqlite::{Connection, OptionalExtension, params};
+
+const MIGRATIONS: &[&str] = &[
+    // 1: account, devices, contacts, envelopes, messages, outbox
+    r#"
+    CREATE TABLE meta (k TEXT PRIMARY KEY, v BLOB NOT NULL);
+    CREATE TABLE devices (
+        device_sign BLOB PRIMARY KEY,
+        root BLOB NOT NULL,
+        cert BLOB NOT NULL,
+        seq INTEGER NOT NULL
+    );
+    CREATE INDEX devices_root ON devices(root);
+    CREATE TABLE revocations (
+        root BLOB NOT NULL, device_sign BLOB NOT NULL, raw BLOB NOT NULL,
+        PRIMARY KEY (root, device_sign)
+    );
+    CREATE TABLE contacts (
+        root BLOB PRIMARY KEY,
+        conv BLOB NOT NULL UNIQUE,
+        name TEXT NOT NULL DEFAULT '',
+        state TEXT NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        hints TEXT NOT NULL DEFAULT '[]',
+        updated_ms INTEGER NOT NULL
+    );
+    CREATE TABLE envelopes (
+        env_id TEXT PRIMARY KEY,
+        conv BLOB NOT NULL,
+        hlc_ms INTEGER NOT NULL,
+        json TEXT NOT NULL
+    );
+    CREATE TABLE messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        conv BLOB NOT NULL,
+        sender_root BLOB NOT NULL,
+        random_id INTEGER NOT NULL,
+        env_id TEXT NOT NULL UNIQUE,
+        outgoing INTEGER NOT NULL,
+        hlc_ms INTEGER NOT NULL,
+        text TEXT NOT NULL DEFAULT '',
+        body TEXT NOT NULL,
+        edited INTEGER NOT NULL DEFAULT 0,
+        deleted INTEGER NOT NULL DEFAULT 0,
+        delivered INTEGER NOT NULL DEFAULT 0,
+        UNIQUE (sender_root, conv, random_id)
+    );
+    CREATE INDEX messages_conv ON messages(conv, hlc_ms);
+    CREATE TABLE reactions (
+        target_env_id TEXT NOT NULL, sender_root BLOB NOT NULL, emoji TEXT NOT NULL, hlc_ms INTEGER NOT NULL,
+        PRIMARY KEY (target_env_id, sender_root)
+    );
+    CREATE TABLE outbox (
+        env_id TEXT NOT NULL,
+        device_sign BLOB NOT NULL,
+        root BLOB NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_at_ms INTEGER NOT NULL DEFAULT 0,
+        expires_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (env_id, device_sign)
+    );
+    "#,
+];
+
+/// An open store.
+pub struct Store {
+    pub(crate) db: Connection,
+}
+
+impl Store {
+    /// Opens (or creates) the database at `path`, encrypted with the 32-byte `key`, and runs any
+    /// pending migrations. `":memory:"` opens a throwaway database for tests.
+    pub fn open(path: &str, key: &[u8; 32]) -> Result<Self> {
+        let db = Connection::open(path)?;
+        let k = zeroize::Zeroizing::new(format!("x'{}'", hex::encode(key)));
+        db.pragma_update(None, "key", k.as_str())?;
+        db.pragma_update(None, "foreign_keys", "ON")?;
+        // Fails here, not later, when the key is wrong.
+        db.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))?;
+        db.execute_batch("CREATE TABLE IF NOT EXISTS schema (version INTEGER NOT NULL)")?;
+        let version: i64 =
+            db.query_row("SELECT version FROM schema", [], |r| r.get(0)).optional()?.unwrap_or(0);
+        if version == 0 {
+            db.execute("INSERT INTO schema (version) VALUES (0)", [])?;
+        }
+        for (i, m) in MIGRATIONS.iter().enumerate().skip(version as usize) {
+            let tx = db.unchecked_transaction()?;
+            tx.execute_batch(m)?;
+            tx.execute("UPDATE schema SET version = ?1", params![i as i64 + 1])?;
+            tx.commit()?;
+        }
+        Ok(Self { db })
+    }
+
+    pub(crate) fn meta(&self, k: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self.db.query_row("SELECT v FROM meta WHERE k = ?1", params![k], |r| r.get(0)).optional()?)
+    }
+
+    pub(crate) fn set_meta(&self, k: &str, v: &[u8]) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO meta (k, v) VALUES (?1, ?2) ON CONFLICT(k) DO UPDATE SET v = ?2",
+            params![k, v],
+        )?;
+        Ok(())
+    }
+}
