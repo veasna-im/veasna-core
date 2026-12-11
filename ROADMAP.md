@@ -19,7 +19,7 @@ are small, self-contained and covered by test vectors.
 - [x] 🟢 §10 relay list verify
 - [x] §4 envelope seal, open and rewrap
 - [x] §3.1 contact cards v1 and v2, links (card vectors added to the spec)
-- [ ] §3.2 pairing handshake (add vectors)
+- [x] §3.2 pairing handshake (SPAKE2 is randomised, so no vectors: checked live against an existing app instead)
 - [x] §6.2 / §7.2 frame codec (exact fields in PROTOCOL draft 0.3)
 - [x] §6.3 beacon tag and packet
 - [x] §2.6 honour certificates (verify, the deciding certificate)

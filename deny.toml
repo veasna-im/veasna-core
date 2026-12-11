@@ -6,6 +6,12 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
+ignore = [
+  # curve25519-dalek 4 (via spake2 0.4, which §3.2 pairing needs for interop): the bug is only in
+  # the AVX-512 backend, which needs nightly Rust and an explicit cfg flag. Stable builds use the
+  # serial or AVX2 backend. Drop this once spake2 moves to curve25519-dalek 5.
+  { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend only; never compiled on stable" },
+]
 
 [licenses]
 version = 2
