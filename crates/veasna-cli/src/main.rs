@@ -366,21 +366,19 @@ async fn repl(node: Arc<Node>) {
             let (n, cmd, rest) = (node.clone(), cmd.to_string(), rest.trim().to_string());
             tokio::spawn(async move {
                 match cmd.as_str() {
-                    "standing" => {
-                        match n.rep_standing().await {
-                            Ok(s) => println!(
-                                "* score {} (level {}), endorsements received {}, left to give {}, may pick a name: {}",
-                                s.score,
-                                s.level,
-                                s.endorsements.len(),
-                                s.endorsements_left.map(|l| l.to_string()).unwrap_or_else(|| {
-                                    if s.can_endorse { "no limit".into() } else { "none".into() }
-                                }),
-                                if s.may_pick.is_empty() { "no" } else { s.may_pick.as_str() }
-                            ),
-                            Err(e) => println!("* standing: {e}"),
-                        }
-                    }
+                    "standing" => match n.rep_standing().await {
+                        Ok(s) => println!(
+                            "* score {} (level {}), endorsements received {}, left to give {}, may pick a name: {}",
+                            s.score,
+                            s.level,
+                            s.endorsements.len(),
+                            s.endorsements_left.map(|l| l.to_string()).unwrap_or_else(|| {
+                                if s.can_endorse { "no limit".into() } else { "none".into() }
+                            }),
+                            if s.may_pick.is_empty() { "no" } else { s.may_pick.as_str() }
+                        ),
+                        Err(e) => println!("* standing: {e}"),
+                    },
                     "endorse" => {
                         let (which, reason) = rest.split_once(' ').unwrap_or((rest.as_str(), ""));
                         let Some(c) = pick(&n, which) else { return println!("* no such contact") };

@@ -238,7 +238,10 @@ fn endorsements_wait_three_days_and_reach_the_subject_and_own_devices() {
     carry(&mut bob, &mut alice, later + 4);
     let got = alice.endorsements_received().expect("received");
     assert_eq!(got.len(), 1);
-    assert_eq!((got[0].endorser_hex.as_str(), got[0].reason.as_str()), (hex::encode(bob.root()).as_str(), "met in person"));
+    assert_eq!(
+        (got[0].endorser_hex.as_str(), got[0].reason.as_str()),
+        (hex::encode(bob.root()).as_str(), "met in person")
+    );
     carry(&mut bob, &mut bob2, later + 5);
     assert_eq!(bob2.endorse_state(&alice.root(), later + 6).expect("s"), EndorseState::Done);
 }
