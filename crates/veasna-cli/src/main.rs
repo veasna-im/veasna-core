@@ -182,6 +182,7 @@ commands:
   pair-join <code>        pair with a code someone read out
   jassica                 add the loopback test contact, who answers every message
   relays                  show the signed relay list in use
+  status                  online or not, home relay, mail relays, messages waiting
   waiting                 messages not yet delivered, per device
   whoami                  your name, fingerprint, root key and device
   quit";
@@ -271,6 +272,18 @@ async fn repl(node: Arc<Node>) {
                 "jassica" => {
                     let root = node.add_loopback().map_err(|e| e.to_string())?;
                     println!("request sent to the loopback test contact {}", &hex::encode(root)[..8]);
+                }
+                "status" => {
+                    let st = node.status();
+                    println!(
+                        "{} · home relay {} · {} relay(s) · {} offline-mail relay(s) up · {} waiting · relay list {}",
+                        if st.online { "online" } else { "offline" },
+                        st.home_relay.as_deref().unwrap_or("-"),
+                        st.relays,
+                        st.mailboxes,
+                        st.waiting,
+                        st.relay_list_seq.map(|s| s.to_string()).unwrap_or_else(|| "-".into())
+                    );
                 }
                 "relays" => match node.core().relay_list(now()).map_err(|e| e.to_string())? {
                     Some(l) => {

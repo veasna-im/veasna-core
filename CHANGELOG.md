@@ -4,6 +4,8 @@ Plain-language notes for people who use or build on veasna-core. Newest first.
 
 ## Unreleased
 
+- Devices are found by key through the relays' address services (pkarr), and publish their home relay there (never their addresses). Contacts whose card has no address hint, such as an ImCloud card that names only a Mini LAN Agent, are now reached.
+- `Node::status()`: online or not, home relay, offline-mail relays up, messages waiting, relay list in use (`status` in `veasna-cli`).
 - Pairing codes work: one device makes an 8-digit code, the other types it, and both become contacts without a further question. The code meets through a relay's pairing slots. `veasna-cli`: `pair`, `pair-join <code>`.
 - The signed relay list is used: the app fetches it (`--relay-list` in `veasna-cli`), learns it from peers, and takes its relays, offline-message relays and pairing relays from it.
 - The loopback test contact, Jassica, is built in: `add_loopback` (`jassica` in `veasna-cli`) asks her to chat; she accepts and answers every message.
