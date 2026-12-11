@@ -5,7 +5,7 @@ members = ["crates/veasna-proto", "crates/veasna-core"]
 [workspace.package]
 version = "0.0.1"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.87"
 license = "MIT"
 repository = "https://github.com/veasna-im/veasna-core"
 authors = ["Veasna Messenger contributors"]

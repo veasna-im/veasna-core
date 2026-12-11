@@ -68,7 +68,7 @@ cargo test                     # unit tests + test vectors
 Today the workspace holds `crates/veasna-proto`, the pure protocol crate (milestone M1 in
 [ROADMAP.md](ROADMAP.md)). `veasna-cli` arrives with M2.
 
-Rust 1.85 or newer (edition 2024).
+Rust 1.87 or newer (edition 2024).
 
 ## Licence
 
