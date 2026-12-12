@@ -52,19 +52,21 @@ and across the internet through a public veasna-relay.
 
 - [x] §8 device linking by 8-digit code or QR link, with the 4-emoji check (`veasna-cli link`, `link-device`)
 - [x] §7 own-device sync: devices find each other (§4.7), contacts (§7.1) and history with files (§7.2)
-- [x] §9 relay mailbox: passes, register, put, fetch (relays from the signed relay list still to wire; for now `--mailbox`)
+- [x] §9 relay mailbox: passes, register, put, fetch; mailboxes picked from the signed relay list unless the app sets some
 - [x] Read receipts (`read_up_to_ms`; delivery reports are sent since M2)
 - [x] Profiles: name and picture (§4.6), honour badges and score stamps shown for contacts
+- [x] Block and unblock (passed to own devices), search messages across chats
 
 **Done when** a message sent while Bob's laptop is off arrives when it starts, and a newly linked
 laptop shows the whole chat history.
 
 ## M4 — Desktop app (veasna-desktop)
 
-- [ ] Onboarding: create an identity, back up the 24 words, restore
-- [ ] Chats, contacts, add by link, QR code or code
-- [ ] Files and pictures, notifications
-- [ ] Signed builds for Windows, macOS and Linux
+- [x] Onboarding: create an identity, back up the 24 words, restore, link to an account
+- [x] Chats, contacts, add by link, QR code or code, profiles, reputation
+- [x] Files and pictures, notifications
+- [x] Test pre-releases for Windows, macOS and Linux
+- [ ] Signed builds (Apple Developer ID, Windows code signing)
 
 **Done when** v0.1 ships as a public beta.
 

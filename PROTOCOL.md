@@ -846,6 +846,10 @@ person, the newer `updated_ms` wins. An entry dated more than 10 minutes ahead i
 | none, with `declined_ms` | Their request was declined: remove it. |
 | none, when blocked here | Unblocked: remove them. |
 
+An unblock leaves nobody to list, so for 30 days after it a device keeps sending an entry for that
+person with `contact`, `blocked` and `approved` all false, dated when they were unblocked. A
+device that unblocked someone ignores older entries that still block them.
+
 `contact_name` is the name the account gave them (empty: use `display_name`). The certificates
 are imported, so the device can write to the person at once. `archived` entries (chat archive
 marks) may be present; Lite ignores them.
@@ -1178,6 +1182,7 @@ HLC (§4.1) keeps a device's own envelopes in order even when its clock steps ba
 
 | Date | Change |
 |---|---|
+| 2026-12-12 | §7.1 how an unblock reaches the other own devices: an all-false entry for 30 days; older blocking entries are ignored. |
 | 2026-12-11 | §2.7.5 what Lite does for its holder: standing, endorsing (after the relay takes it, then the `endorsement` note) and picking a `@@name`, with `rep_pow` when asked. Endorsement and name records checked against the `reputation` vectors. |
 | 2026-12-11 | §8 linking a new device: no longer a proposal. Two code forms (8 digits, QR link), the `link_request` / `link_grant` messages with `t`, the 4-emoji check and its table, no contact snapshot in the grant (it comes by §7.1), decline closes with `cancel`. Vectors `link`. |
 | 2026-12-11 | §4.7 device announcements (plaintext `cert` / `revocation` envelopes, `conv_uid` = root); §7.1 written out: own conversation, account-sync key, merge rules; §9.2 the own-root pass and what isn't acknowledged. §7.2 which chats and when. Checked against an ImCloud device restored from the same 24 words (it got the whole history from Lite). Vectors `cert_announcement`, `account_sync_x25519_pub`. |

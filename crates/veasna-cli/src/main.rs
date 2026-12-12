@@ -230,6 +230,8 @@ commands:
   read N                  mark chat N read (the contact's app shows ✓✓)
   profile NAME [PIC|-]    set your name and picture (.jpg/.png; - removes it)
   whois N                 contact N's name, picture, badges and level
+  block N / unblock N     block contact N, or unblock (they may ask again)
+  search WORDS            messages with these words, in every chat
   devices                 this account's devices
   rep [ROOT]              reputation level and badges (yours, or anyone's by root key), from a relay
   waiting                 messages not yet delivered, per device
@@ -615,6 +617,25 @@ async fn repl(node: Arc<Node>) {
                 "devices" => {
                     for d in node.core().own_devices(now()).map_err(|e| e.to_string())? {
                         println!("{}{}", &d.device_hex[..16], if d.this { "  (this device)" } else { "" });
+                    }
+                }
+                "block" | "unblock" => {
+                    let c = pick(&node, rest).ok_or("no such contact")?;
+                    let root = root_of(&c).ok_or("bad id")?;
+                    if cmd == "block" {
+                        node.core().block(&root, now()).map_err(|e| e.to_string())?;
+                    } else {
+                        node.core().unblock(&root, now()).map_err(|e| e.to_string())?;
+                    }
+                    node.kick();
+                    println!("* {cmd}ed {}", c.name);
+                }
+                "search" => {
+                    for h in node.core().search(rest, 20).map_err(|e| e.to_string())? {
+                        let what = h.message.file.as_ref().map_or(h.message.text.clone(), |f| {
+                            format!("[{}] {}", f.file_name, h.message.text)
+                        });
+                        println!("{}: {}", if h.name.is_empty() { &h.root_hex[..8] } else { &h.name }, what);
                     }
                 }
                 "whois" => {
