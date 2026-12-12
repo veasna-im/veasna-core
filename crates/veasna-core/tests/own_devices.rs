@@ -251,3 +251,57 @@ fn friends_known(b2: &mut Core, alice: &Core) {
     let c = b2.contacts().expect("contacts");
     assert!(c.iter().any(|c| c.root_hex == hex::encode(alice.root())), "{c:?}");
 }
+
+#[test]
+fn an_unblock_reaches_the_other_devices_and_a_new_request_can_follow() {
+    let mut a1 = Core::create(store(), "Alice", T0).expect("a1");
+    let mut bob = Core::create(store(), "Bob", T0).expect("bob");
+    friends(&mut a1, &mut bob, T0);
+    let mut a2 = Core::restore(store(), &a1.phrase(), "Alice", T0 + 10).expect("a2");
+    a2.announce_self(T0 + 10).expect("announce");
+    carry(&mut a2, &mut a1, T0 + 11);
+    a1.sync_contacts(T0 + 12).expect("sync");
+    carry(&mut a1, &mut a2, T0 + 13);
+
+    a1.block(&bob.root(), T0 + 100).expect("block");
+    a1.sync_contacts(T0 + 101).expect("sync");
+    carry(&mut a1, &mut a2, T0 + 102);
+    assert_eq!(a2.contacts().expect("c")[0].state, ContactState::Blocked);
+
+    assert!(a1.unblock(&alice_unknown(), T0 + 150).is_err(), "only blocked people");
+    a1.unblock(&bob.root(), T0 + 200).expect("unblock");
+    assert!(a1.contacts().expect("c").is_empty());
+    assert!(a1.sync_contacts(T0 + 201).expect("sync"));
+    carry(&mut a1, &mut a2, T0 + 202);
+    assert!(a2.contacts().expect("c").is_empty(), "unblocked on the other device too");
+
+    // Bob may ask again.
+    let link = bob.card_link("https://relay.example.org/", &[], T0 + 400).expect("link");
+    a1.add_contact(&link, "hi again", T0 + 400).expect("add again");
+    assert_eq!(a1.contacts().expect("c")[0].state, ContactState::RequestedOut);
+}
+
+fn alice_unknown() -> veasna_proto::identity::PublicKey {
+    [9u8; 32]
+}
+
+#[test]
+fn search_finds_text_and_file_names_across_chats() {
+    let mut alice = Core::create(store(), "Alice", T0).expect("alice");
+    let mut bob = Core::create(store(), "Bob", T0).expect("bob");
+    let mut carol = Core::create(store(), "Carol", T0).expect("carol");
+    friends(&mut alice, &mut bob, T0);
+    friends(&mut alice, &mut carol, T0 + 10);
+    alice.send_text(&bob.root(), "Lunch at the Angkor café?", None, T0 + 100).expect("send");
+    alice.send_text(&carol.root(), "angkor photos coming", None, T0 + 200).expect("send");
+    alice.send_file(&carol.root(), b"jpeg", "Angkor-sunrise.jpg", "image/jpeg", T0 + 300).expect("file");
+    let gone = alice.send_text(&bob.root(), "angkor typo", None, T0 + 400).expect("send");
+    alice.delete_message(&bob.root(), &gone.env_id, T0 + 401).expect("delete");
+    let hits = alice.search("ANGKOR", 10).expect("search");
+    let texts: Vec<(&str, &str)> = hits.iter().map(|h| (h.name.as_str(), h.message.text.as_str())).collect();
+    assert_eq!(hits.len(), 3, "{texts:?}");
+    assert_eq!(hits[0].message.file.as_ref().map(|f| f.file_name.as_str()), Some("Angkor-sunrise.jpg"));
+    assert_eq!(hits[2].message.text, "Lunch at the Angkor café?");
+    assert_eq!(hits[2].root_hex, hex::encode(bob.root()));
+    assert!(alice.search("a", 10).expect("short").is_empty());
+}

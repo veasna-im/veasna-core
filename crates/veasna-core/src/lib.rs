@@ -116,6 +116,15 @@ pub struct Message {
     pub file: Option<FileInfo>,
 }
 
+/// A message found by [`Core::search`], with the chat it is in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchHit {
+    pub root_hex: String,
+    /// The contact's name.
+    pub name: String,
+    pub message: Message,
+}
+
 /// A file attached to a message.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileInfo {
@@ -428,6 +437,7 @@ impl Core {
         now_ms: i64,
     ) -> Result<()> {
         let conv = dm_conv_uid(&self.root(), root);
+        self.store.db.execute("DELETE FROM unblocked WHERE root = ?1", params![&root[..]])?;
         self.store.db.execute(
             "INSERT INTO contacts (root, conv, name, state, note, updated_ms, sync_ms, approved_ms)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, CASE WHEN ?4 = 'approved' THEN ?6 ELSE 0 END)
@@ -548,6 +558,22 @@ impl Core {
     pub fn block(&mut self, root: &PublicKey, now_ms: i64) -> Result<()> {
         self.upsert_contact(root, None, ContactState::Blocked, "", now_ms)?;
         self.store.db.execute("DELETE FROM outbox WHERE root = ?1", params![&root[..]])?;
+        Ok(())
+    }
+
+    /// Unblocks a person: they are no longer a contact, and may send a new request. The chat
+    /// stays. Our other devices unblock them too (§7.1).
+    pub fn unblock(&mut self, root: &PublicKey, now_ms: i64) -> Result<()> {
+        if self.contact_state(root)? != Some(ContactState::Blocked) {
+            return Err(Error::Invalid("not blocked"));
+        }
+        let tx = self.store.db.unchecked_transaction()?;
+        tx.execute("DELETE FROM contacts WHERE root = ?1", params![&root[..]])?;
+        tx.execute(
+            "INSERT OR REPLACE INTO unblocked (root, at_ms) VALUES (?1, ?2)",
+            params![&root[..], now_ms],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1060,6 +1086,35 @@ impl Core {
         let mut out = rows.into_iter().map(|m| self.with_reactions(m)).collect::<Result<Vec<_>>>()?;
         out.reverse();
         Ok(out)
+    }
+
+    /// Messages whose text or file name contains `query` (letters a–z in any case), newest first,
+    /// across every chat with a contact. Deleted messages are left out.
+    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+        let q = query.trim().to_lowercase();
+        if q.chars().count() < 2 {
+            return Ok(Vec::new());
+        }
+        let cols =
+            Self::MSG_COLS.split(',').map(|c| format!("m.{}", c.trim())).collect::<Vec<_>>().join(", ");
+        let mut st = self.store.db.prepare(&format!(
+            "SELECT {cols}, c.root, c.name FROM messages m JOIN contacts c ON c.conv = m.conv
+             WHERE m.deleted = 0 AND (instr(lower(m.text), ?1) > 0
+                OR instr(lower(coalesce(json_extract(m.body, '$.blob.file_name'), '')), ?1) > 0)
+             ORDER BY m.hlc_ms DESC, m.id DESC LIMIT ?2"
+        ))?;
+        let n = Self::MSG_COLS.split(',').count();
+        let rows: Vec<(Message, Vec<u8>, String)> = st
+            .query_map(params![q, limit as i64], |r| {
+                Ok((self.row_to_message(r)?, r.get::<_, Vec<u8>>(n)?, r.get::<_, String>(n + 1)?))
+            })?
+            .filter_map(|r| r.ok())
+            .collect();
+        rows.into_iter()
+            .map(|(m, root, name)| {
+                Ok(SearchHit { root_hex: hex::encode(key32(&root)?), name, message: self.with_reactions(m)? })
+            })
+            .collect()
     }
 
     // -----------------------------------------------------------------------------------------

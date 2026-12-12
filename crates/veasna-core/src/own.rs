@@ -186,6 +186,8 @@ const MAX_AHEAD_MS: i64 = 10 * 60_000;
 /// A snapshot is kept under this, well inside the 64 KiB envelope limit.
 const MAX_SNAPSHOT_JSON: usize = 48 * 1024;
 const META_SYNC_FP: &str = "own_sync_fp";
+/// How long an unblock is passed on to the other own devices.
+const UNBLOCK_KEEP_MS: i64 = 30 * 86_400_000;
 
 impl Core {
     /// Seals an own-device note (§7): to every device of this account and to the account-sync
@@ -263,6 +265,27 @@ impl Core {
                 declined_ms: 0,
             });
         }
+        // People unblocked here in the last 30 days: an entry with nothing set unblocks them on
+        // the other devices.
+        let unblocked: Vec<(Vec<u8>, i64)> = {
+            let mut st = self.store.db.prepare("SELECT root, at_ms FROM unblocked WHERE at_ms > ?1")?;
+            st.query_map(params![now_ms - UNBLOCK_KEEP_MS], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .filter_map(|r| r.ok())
+                .collect()
+        };
+        for (root, at_ms) in unblocked {
+            entries.push(P2pSyncEntry {
+                root_hex: hex::encode(key32(&root)?),
+                display_name: String::new(),
+                contact_name: String::new(),
+                contact: false,
+                blocked: false,
+                approved: false,
+                certs_hex: Vec::new(),
+                updated_ms: at_ms,
+                declined_ms: 0,
+            });
+        }
         let mut snap = P2pSync { entries };
         let size = |s: &P2pSync| serde_json::to_string(s).map_or(usize::MAX, |j| j.len());
         if size(&snap) > MAX_SNAPSHOT_JSON {
@@ -278,8 +301,12 @@ impl Core {
 
     /// What the last snapshot covered: the newest contact change and the own devices.
     fn sync_fingerprint(&self, now_ms: i64) -> Result<String> {
-        let newest: i64 =
-            self.store.db.query_row("SELECT coalesce(max(sync_ms), 0) FROM contacts", [], |r| r.get(0))?;
+        let newest: i64 = self.store.db.query_row(
+            "SELECT max((SELECT coalesce(max(sync_ms), 0) FROM contacts),
+                        (SELECT coalesce(max(at_ms), 0) FROM unblocked))",
+            [],
+            |r| r.get(0),
+        )?;
         let mut devs: Vec<String> = self
             .devices_of(&self.root(), now_ms)?
             .iter()
@@ -337,6 +364,15 @@ impl Core {
                 .optional()?;
             let local_state = local.as_ref().map(|(s, _)| S::parse(s));
             if local.as_ref().is_some_and(|(_, ms)| *ms >= e.updated_ms) {
+                continue;
+            }
+            // Unblocked here after this entry was made: ours is newer.
+            let unblocked_ms: Option<i64> = self
+                .store
+                .db
+                .query_row("SELECT at_ms FROM unblocked WHERE root = ?1", params![&root[..]], |r| r.get(0))
+                .optional()?;
+            if local.is_none() && unblocked_ms.is_some_and(|ms| ms >= e.updated_ms) {
                 continue;
             }
             self.import_certs(&root, &e.certs_hex, now_ms)?;
@@ -400,5 +436,34 @@ impl Core {
         } else {
             Event::Ignored
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{ContactState, Core, Store};
+    use veasna_proto::body::{P2pSync, P2pSyncEntry};
+
+    #[test]
+    fn an_older_block_does_not_undo_an_unblock() {
+        let t0 = 1_767_225_600_000;
+        let store = || Store::open(":memory:", &[1; 32]).expect("store");
+        let mut a = Core::create(store(), "Alice", t0).expect("a");
+        let bob = Core::create(store(), "Bob", t0).expect("bob");
+        a.block(&bob.root(), t0 + 10).expect("block");
+        a.unblock(&bob.root(), t0 + 20).expect("unblock");
+        let entry = |blocked: bool, at: i64| P2pSync {
+            entries: vec![P2pSyncEntry {
+                root_hex: hex::encode(bob.root()),
+                blocked,
+                updated_ms: at,
+                ..Default::default()
+            }],
+        };
+        assert!(!a.take_contact_snapshot(&entry(true, t0 + 15), t0 + 30).expect("take"));
+        assert!(a.contacts().expect("c").is_empty());
+        // A newer block from another device wins.
+        assert!(a.take_contact_snapshot(&entry(true, t0 + 40), t0 + 50).expect("take"));
+        assert_eq!(a.contacts().expect("c")[0].state, ContactState::Blocked);
     }
 }

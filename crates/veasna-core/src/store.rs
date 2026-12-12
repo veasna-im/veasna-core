@@ -117,6 +117,10 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (endorser, subject)
     );
     "#,
+    // 7: people unblocked here, so the other own devices unblock them too (PROTOCOL §7.1)
+    r#"
+    CREATE TABLE unblocked (root BLOB PRIMARY KEY, at_ms INTEGER NOT NULL);
+    "#,
 ];
 
 /// An open store.
