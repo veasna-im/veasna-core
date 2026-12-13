@@ -30,6 +30,8 @@ pub struct LinkInfoView {
     pub name: String,
     /// The person's identity fingerprint, to compare.
     pub fingerprint: String,
+    /// The relay's URL (relay admin), to open it when it is already linked.
+    pub target: String,
     /// Already a contact / relay already linked on this device.
     pub known: bool,
     /// The card is this account's own.
@@ -274,6 +276,7 @@ impl Messenger {
             kind: kind.into(),
             name: String::new(),
             fingerprint: String::new(),
+            target: String::new(),
             known: false,
             is_self: false,
             error: String::new(),
@@ -316,7 +319,7 @@ impl Messenger {
                         .and_then(|r| r.split('/').next())
                         .unwrap_or(&l.relay_url)
                         .to_string();
-                    LinkInfoView { name: host, known, ..view("relay_admin") }
+                    LinkInfoView { name: host, target: l.relay_url.clone(), known, ..view("relay_admin") }
                 }
                 Err(_) => LinkInfoView {
                     error: "This relay invite can't be read. Make a new one on the relay.".into(),
