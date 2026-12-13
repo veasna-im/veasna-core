@@ -95,6 +95,8 @@ pub struct StatsSampleView {
     pub mail_bytes: u64,
     pub bytes_in: u64,
     pub bytes_out: u64,
+    /// Mail put in during the interval.
+    pub put: u64,
     pub refused: u64,
     pub over_capacity: u64,
 }
@@ -217,6 +219,7 @@ fn stats_view(s: ra::AdminStats, history: Vec<ra::StatsSample>) -> RelayStatsVie
                 mail_bytes: h.mail_bytes,
                 bytes_in: h.bytes_in,
                 bytes_out: h.bytes_out,
+                put: h.put,
                 refused: h.refused,
                 over_capacity: h.over_capacity,
             })
