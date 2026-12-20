@@ -87,15 +87,53 @@ pub async fn fetch_file(s: &Sticker) -> std::result::Result<Vec<u8>, String> {
     Err(last)
 }
 
+/// The public description of a pack on a Main Server (§5.6.2): `GET https://<host>/stickers/p/<pack>`,
+/// as JSON text (at most 512 KiB). `src` must be `server:<host>` and `pack` a pack id.
+pub async fn fetch_pack(src: &str, pack: &str) -> std::result::Result<String, String> {
+    let probe = Sticker {
+        src: src.into(),
+        pack: pack.into(),
+        id: "x".into(),
+        sha256: "0".repeat(64),
+        size: 1,
+        w: 512,
+        h: 512,
+        emoji: String::new(),
+        kind: "webp".into(),
+        relays: vec![],
+    };
+    let Some(Source::Server(host)) = probe.check() else {
+        return Err("Packs can be looked up on a Main Server only.".into());
+    };
+    let client = crate::net::https_client().map_err(|e| format!("No HTTPS: {e}"))?;
+    let data = fetch_limited(&client, &format!("https://{host}/stickers/p/{pack}"), MAX_PACK_JSON).await?;
+    let text = String::from_utf8(data).map_err(|_| "The pack isn't readable.".to_string())?;
+    match serde_json::from_str::<serde_json::Value>(&text) {
+        Ok(v) if v.is_object() => Ok(text),
+        _ => Err("The pack isn't readable.".into()),
+    }
+}
+
+/// Largest pack description read from a server.
+const MAX_PACK_JSON: usize = 512 * 1024;
+
 async fn fetch_one(client: &reqwest::Client, url: &str) -> std::result::Result<Vec<u8>, String> {
+    fetch_limited(client, url, MAX_FILE as usize).await
+}
+
+async fn fetch_limited(
+    client: &reqwest::Client,
+    url: &str,
+    max: usize,
+) -> std::result::Result<Vec<u8>, String> {
     let mut res = client.get(url).send().await.map_err(|e| e.to_string())?;
     if !res.status().is_success() {
         return Err(format!("HTTP {}", res.status().as_u16()));
     }
     let mut out = Vec::new();
     while let Some(chunk) = res.chunk().await.map_err(|e| e.to_string())? {
-        if out.len() + chunk.len() > MAX_FILE as usize {
-            return Err("The sticker's file is too big.".into());
+        if out.len() + chunk.len() > max {
+            return Err("The answer is too big.".into());
         }
         out.extend_from_slice(&chunk);
     }
