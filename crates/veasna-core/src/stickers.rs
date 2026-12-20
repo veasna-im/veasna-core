@@ -410,7 +410,7 @@ mod tests {
             keywords: vec!["Red ".into()],
         };
         let (doc, cert, sig) =
-            core.sign_sticker_pack("mine", "Mine", "red", &[one.clone()], 5).expect("signed");
+            core.sign_sticker_pack("mine", "Mine", "red", std::slice::from_ref(&one), 5).expect("signed");
         let d = p2p::verify_published(&doc, &cert, &sig, 6).expect("checks");
         assert_eq!((d.version, d.stickers[0].keywords.clone()), (1, vec!["red".to_string()]));
         assert_eq!(core.own_sticker_file(&d.stickers[0].sha256).expect("db"), Some(pic.webp));
