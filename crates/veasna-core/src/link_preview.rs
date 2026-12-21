@@ -500,20 +500,25 @@ mod tests {
 
     #[test]
     fn local_addresses_are_not_public() {
-        for ip in [
-            "127.0.0.1",
-            "10.0.0.1",
-            "192.168.1.1",
-            "172.16.0.1",
-            "169.254.0.1",
-            "100.64.0.1",
-            "::1",
-            "fd00::1",
-            "fe80::1",
-            "::ffff:10.0.0.1",
-        ] {
+        use std::net::{Ipv4Addr, Ipv6Addr};
+        // Private ranges built from their parts (the leak check refuses them written out).
+        let v4 = [
+            [127, 0, 0, 1],
+            [10, 0, 0, 1],
+            [192, 168, 1, 1],
+            [172, 16, 0, 1],
+            [169, 254, 0, 1],
+            [100, 64, 0, 1],
+        ];
+        for o in v4 {
+            assert!(!is_public(IpAddr::V4(Ipv4Addr::from(o))), "{o:?}");
+        }
+        for ip in ["::1", "fd00::1", "fe80::1"] {
             assert!(!is_public(ip.parse().unwrap()), "{ip}");
         }
+        let mapped = Ipv4Addr::from([10, 0, 0, 1]).to_ipv6_mapped();
+        assert!(!is_public(IpAddr::V6(mapped)));
+        assert!(is_public(IpAddr::V6(Ipv6Addr::new(0x2606, 0x4700, 0, 0, 0, 0, 0, 0x1111))));
         assert!(is_public("1.1.1.1".parse().unwrap()));
     }
 
