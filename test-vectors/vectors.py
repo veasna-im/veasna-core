@@ -1029,7 +1029,7 @@ def main():
         "honour_badge": {"input": "test issuer seed 11 x 32, subject key 22 x 32, badges 5 (Tester + Contributor), serial 0x0102030405060708, issued_at_ms 1765000000000",
                          "issuer_pub": ed_pub(hb_issuer).hex(), "hex": honour.hex()},
         "honour_badge_official": {"input": "as honour_badge, but badges 16 (Official check)", "hex": honour16.hex()},
-        "honour_badge_early_user": {"input": "as honour_badge, but badges 33 (Tester + Early User)", "hex": honour33.hex()},
+        "honour_badge_early_bird": {"input": "as honour_badge, but badges 33 (Tester + Early Bird)", "hex": honour33.hex()},
         "reputation": reputation(),
         "cards": {
             "input": "alice's device; relay https://relay.example.org/ and 203.0.113.7:4242; card time T0",

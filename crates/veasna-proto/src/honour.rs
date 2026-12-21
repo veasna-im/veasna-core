@@ -16,14 +16,14 @@ pub mod bits {
     pub const CONTRIBUTOR: u32 = 1 << 2;
     pub const VERIFIED: u32 = 1 << 3;
     pub const OFFICIAL: u32 = 1 << 4;
-    /// Early User: one of the first people to use the app. Display only: it counts as no badge
+    /// Early Bird: one of the first people to use the app. Display only: it counts as no badge
     /// for endorsing, reputation and relay limits.
-    pub const EARLY_USER: u32 = 1 << 5;
+    pub const EARLY_BIRD: u32 = 1 << 5;
     /// Every bit this version knows.
-    pub const KNOWN: u32 = TESTER | SUPPORTER | CONTRIBUTOR | VERIFIED | OFFICIAL | EARLY_USER;
+    pub const KNOWN: u32 = TESTER | SUPPORTER | CONTRIBUTOR | VERIFIED | OFFICIAL | EARLY_BIRD;
     /// Badges that count as "has a badge" for endorsing (PROTOCOL §2.7): every known bit but the
-    /// display-only Early User.
-    pub const RANKED: u32 = KNOWN & !EARLY_USER;
+    /// display-only Early Bird.
+    pub const RANKED: u32 = KNOWN & !EARLY_BIRD;
 }
 
 /// The project owner's root key, the trusted issuer of official builds.
