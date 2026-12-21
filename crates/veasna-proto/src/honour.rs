@@ -16,8 +16,8 @@ pub mod bits {
     pub const CONTRIBUTOR: u32 = 1 << 2;
     pub const VERIFIED: u32 = 1 << 3;
     pub const OFFICIAL: u32 = 1 << 4;
-    /// Early Bird: one of the first people to use the app. Display only: it counts as no badge
-    /// for endorsing, reputation and relay limits.
+    /// Early Bird: one of the first people to use the app. It counts as no badge for endorsing
+    /// or reputation; relays give it the badge mailbox limits.
     pub const EARLY_BIRD: u32 = 1 << 5;
     /// Every bit this version knows.
     pub const KNOWN: u32 = TESTER | SUPPORTER | CONTRIBUTOR | VERIFIED | OFFICIAL | EARLY_BIRD;
