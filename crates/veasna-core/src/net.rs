@@ -126,6 +126,8 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 pub struct Node {
     core: Mutex<Core>,
     endpoint: Endpoint,
+    /// The background loops, stopped by [`Node::shutdown`]: each holds the node.
+    loops: Mutex<Vec<tokio::task::AbortHandle>>,
     /// Fresh dial hints from `hello` / `hello_ok` and from the app (beacon, tests).
     addrs: Mutex<HashMap<PublicKey, BTreeSet<TransportAddr>>>,
     /// Open connections other devices made to us, with the addresses they came from.
@@ -363,6 +365,7 @@ impl Node {
         let node = Arc::new(Self {
             core: Mutex::new(core),
             endpoint,
+            loops: Mutex::default(),
             addrs: Mutex::new(HashMap::new()),
             events,
             transfers,
@@ -391,19 +394,19 @@ impl Node {
         });
         let list: Vec<_> = own_mailboxes.iter().map(|(_, _, m)| m.clone()).collect();
         node.core().set_own_mailboxes(&list, now_ms()).map_err(|e| NetError::Bind(e.to_string()))?;
-        tokio::spawn(Self::accept_loop(node.clone()));
-        tokio::spawn(Self::delivery_loop(node.clone()));
+        node.run(Self::accept_loop(node.clone()));
+        node.run(Self::delivery_loop(node.clone()));
         for (url, id, _) in own_mailboxes {
-            tokio::spawn(Self::mailbox_loop(node.clone(), url, id));
+            node.run(Self::mailbox_loop(node.clone(), url, id));
         }
-        tokio::spawn(Self::relay_list_loop(node.clone(), cfg.relay_list_urls.clone()));
+        node.run(Self::relay_list_loop(node.clone(), cfg.relay_list_urls.clone()));
         if !cfg.own_relays_only && !public_now {
-            tokio::spawn(Self::public_relays_loop(node.clone(), cfg.relays.clone(), lookups));
+            node.run(Self::public_relays_loop(node.clone(), cfg.relays.clone(), lookups));
         }
-        tokio::spawn(Self::reputation_loop(node.clone()));
-        tokio::spawn(Self::history_loop(node.clone()));
-        tokio::spawn(Self::relay_admin_loop(node.clone()));
-        tokio::spawn(Self::pins_loop(node.clone()));
+        node.run(Self::reputation_loop(node.clone()));
+        node.run(Self::history_loop(node.clone()));
+        node.run(Self::relay_admin_loop(node.clone()));
+        node.run(Self::pins_loop(node.clone()));
         if let Some(dir) = cfg.quick_drop {
             match crate::quickdrop::QuickDrop::start(&node, dir).await {
                 Ok(q) => {
@@ -416,13 +419,18 @@ impl Node {
             match beacon_socket() {
                 Ok(sock) => {
                     let sock = Arc::new(sock);
-                    tokio::spawn(Self::beacon_send(node.clone(), sock.clone()));
-                    tokio::spawn(Self::beacon_listen(node.clone(), sock));
+                    node.run(Self::beacon_send(node.clone(), sock.clone()));
+                    node.run(Self::beacon_listen(node.clone(), sock));
                 }
                 Err(e) => tracing::warn!("LAN beacon off: {e}"),
             }
         }
         Ok(node)
+    }
+
+    fn run(&self, task: impl Future<Output = ()> + Send + 'static) {
+        let handle = tokio::spawn(task).abort_handle();
+        self.loops.lock().unwrap_or_else(|p| p.into_inner()).push(handle);
     }
 
     /// Quick Drop (§6.5), when it is on.
@@ -689,10 +697,19 @@ impl Node {
         Ok(decoded)
     }
 
-    /// Says goodbye to the relays (offline at once, §9.8), then stops the endpoint.
+    /// Says goodbye to the relays (offline at once, §9.8), stops the background loops and the
+    /// endpoint, and closes the database. Await it before the process exits: SQLCipher frees its
+    /// state then, and a task still reading or writing the database would crash the app. The
+    /// engine's calls fail afterwards.
     pub async fn shutdown(&self) {
         self.say_goodbye().await;
+        for l in self.loops.lock().unwrap_or_else(|p| p.into_inner()).drain(..) {
+            l.abort();
+        }
         self.endpoint.close().await;
+        if let Err(e) = self.core().close() {
+            tracing::warn!("closing the database: {e}");
+        }
     }
 
     /// The relay our endpoint is homed on now, if connected.

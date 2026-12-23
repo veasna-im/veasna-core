@@ -356,6 +356,13 @@ impl Store {
         Ok(Self { db })
     }
 
+    /// Closes the database file. An empty, unencrypted in-memory database takes its place, so a
+    /// later call fails with an error instead of reaching SQLCipher.
+    pub(crate) fn close(&mut self) -> Result<()> {
+        self.db = Connection::open_in_memory()?;
+        Ok(())
+    }
+
     pub(crate) fn meta(&self, k: &str) -> Result<Option<Vec<u8>>> {
         Ok(self.db.query_row("SELECT v FROM meta WHERE k = ?1", params![k], |r| r.get(0)).optional()?)
     }

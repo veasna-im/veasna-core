@@ -324,6 +324,12 @@ fn key32(v: &[u8]) -> Result<[u8; 32]> {
 }
 
 impl Core {
+    /// Closes the database, for good: later calls that need it fail. [`net::Node::shutdown`] does
+    /// this; an app that uses the engine without a node calls it before its process exits.
+    pub fn close(&mut self) -> Result<()> {
+        self.store.close()
+    }
+
     // -----------------------------------------------------------------------------------------
     // Account
 
