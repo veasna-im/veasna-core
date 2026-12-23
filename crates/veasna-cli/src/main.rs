@@ -327,7 +327,10 @@ async fn run(cli: Cli) -> Result<(), String> {
                 quick_drop: drop_dir,
             };
             let node = Node::start(core, cfg).await.map_err(|e| e.to_string())?;
-            repl(node).await;
+            repl(node.clone()).await;
+            node.shutdown().await;
+            // Reading the keyboard would hold the process open until the next Enter.
+            std::process::exit(0);
         }
     }
     Ok(())
@@ -578,6 +581,9 @@ async fn repl(node: Arc<Node>) {
             });
             continue;
         }
+        if cmd == "quit" || cmd == "exit" {
+            return;
+        }
         let out: Result<(), String> = (|| {
             match cmd {
                 "" => {}
@@ -606,7 +612,6 @@ async fn repl(node: Arc<Node>) {
                     }
                     None => println!("no relay list yet (run with --relay-list URL)"),
                 },
-                "quit" | "exit" => std::process::exit(0),
                 "waiting" => match node.core().due(i64::MAX / 2) {
                     Ok(list) if list.is_empty() => println!("nothing waiting to go out"),
                     Ok(list) => {
