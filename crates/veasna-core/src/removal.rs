@@ -178,7 +178,11 @@ fn store_notice(tx: &Transaction<'_>, rev: &Revocation) -> Result<bool> {
         "INSERT OR IGNORE INTO revocations (root, device_sign, raw) VALUES (?1, ?2, ?3)",
         params![&rev.user_root_pub[..], &rev.revoked_device_sign_pub[..], &rev.to_bytes()[..]],
     )?;
-    tx.execute("DELETE FROM outbox WHERE device_sign = ?1", params![&rev.revoked_device_sign_pub[..]])?;
+    // Only mail for a device of the account that signed: its notice says nothing about anyone else's.
+    tx.execute(
+        "DELETE FROM outbox WHERE device_sign = ?1 AND root = ?2",
+        params![&rev.revoked_device_sign_pub[..], &rev.user_root_pub[..]],
+    )?;
     Ok(n > 0)
 }
 

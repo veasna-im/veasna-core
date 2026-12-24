@@ -192,6 +192,32 @@ fn only_the_account_can_remove_a_device() {
 }
 
 #[test]
+fn a_contacts_notice_about_our_device_drops_no_mail() {
+    let (mut phone, laptop, _tablet, bob) = world();
+    let target = laptop.cert().device_sign_pub;
+    phone.send_text(&bob.root(), "hi", None, T0 + 500).expect("send");
+    let waiting = |c: &Core| {
+        let due = c.due(T0 + 600).expect("due");
+        due.iter().filter(|o| o.device_sign_pub == target).map(|o| o.envelopes.len()).sum::<usize>()
+    };
+    let before = waiting(&phone);
+    assert!(before > 0);
+    // Bob is a contact, so his notices are kept; this one names a device that isn't his.
+    let his = RootKey::from_seed(&phrase_to_seed(&bob.phrase()).expect("seed"));
+    let rev = Revocation::issue(&his, target, 1, T0 + 501);
+    let env = Envelope::announce(
+        Kind::Revocation,
+        &rev.to_bytes(),
+        &bob.root(),
+        &mailbox_tag(&phone.root()),
+        T0 + 501,
+    )
+    .expect("env");
+    phone.receive(&env, T0 + 502).expect("taken");
+    assert_eq!(waiting(&phone), before);
+}
+
+#[test]
 fn a_device_linked_again_is_not_hit_by_the_old_notice() {
     let (mut phone, mut laptop, mut tablet, mut bob) = world();
     phone.remove_own_device(&laptop.cert().device_sign_pub, T0 + 500).expect("remove");
