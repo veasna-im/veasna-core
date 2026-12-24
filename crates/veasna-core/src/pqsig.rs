@@ -18,6 +18,16 @@ const HOLD_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// The most envelopes held at once.
 const MAX_HELD: i64 = 2000;
 
+/// Whether an attestation takes the place of `held`, for the same device: a newer certificate
+/// first, then a record that names the device's key (v2), then the later `issued_at_ms`. Clocks
+/// decide last, so two own devices end with the same record even when their clocks differ.
+fn outranks(rec: &PqCert, held: &PqCert) -> bool {
+    if rec.cert != held.cert {
+        return rec.cert.replaces(&held.cert);
+    }
+    (rec.device_mldsa_pub.is_some(), rec.issued_at_ms) > (held.device_mldsa_pub.is_some(), held.issued_at_ms)
+}
+
 impl Core {
     /// Pins our own root ML-DSA key, once. Our devices known by then work as before.
     pub(crate) fn pin_own_pq_root(&self) -> Result<()> {
@@ -50,7 +60,7 @@ impl Core {
     }
 
     /// Keeps a verified attestation sent by `sender`'s account: the first root key pins, a v2
-    /// record pins the device's key (first one wins), and the newer record replaces the older.
+    /// record pins the device's key (first one wins), and the record is kept if it `outranks` ours.
     /// Envelopes held for that device are let through. True when it was kept.
     pub(crate) fn take_pq_cert(
         &mut self,
@@ -66,7 +76,11 @@ impl Core {
         {
             return Ok(false);
         }
-        self.keep_pq_cert(&rec)?;
+        let held = self.stored_pq_cert(&rec.cert.device_sign_pub, now_ms)?;
+        if held.is_none_or(|h| outranks(&rec, &h)) {
+            self.keep_pq_cert(&rec)?;
+        }
+        self.pin_device_key(&rec)?;
         self.release_held(&rec.cert.device_sign_pub, now_ms)?;
         Ok(true)
     }
@@ -81,19 +95,31 @@ impl Core {
         Ok(())
     }
 
+    /// The attestation we hold for a device, if it is still valid.
+    fn stored_pq_cert(&self, dev: &PublicKey, now_ms: i64) -> Result<Option<PqCert>> {
+        let raw: Option<Vec<u8>> = self
+            .store
+            .db
+            .query_row("SELECT record FROM pq_certs WHERE device_sign = ?1", params![&dev[..]], |r| r.get(0))
+            .optional()?;
+        Ok(raw.and_then(|r| PqCert::verify(&r, now_ms).ok()))
+    }
+
     fn keep_pq_cert(&self, rec: &PqCert) -> Result<()> {
-        let dev = rec.cert.device_sign_pub;
-        let root = rec.cert.user_root_pub;
         self.store.db.execute(
             "INSERT INTO pq_certs (device_sign, root, record, issued_at_ms) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (device_sign) DO UPDATE SET record = ?3, issued_at_ms = ?4
-             WHERE excluded.issued_at_ms > pq_certs.issued_at_ms",
-            params![&dev[..], &root[..], rec.raw, rec.issued_at_ms],
+             ON CONFLICT (device_sign) DO UPDATE SET record = ?3, issued_at_ms = ?4",
+            params![&rec.cert.device_sign_pub[..], &rec.cert.user_root_pub[..], rec.raw, rec.issued_at_ms],
         )?;
+        Ok(())
+    }
+
+    /// Pins the device key a v2 record names; the first one stays.
+    fn pin_device_key(&self, rec: &PqCert) -> Result<()> {
         if let Some(k) = &rec.device_mldsa_pub {
             self.store.db.execute(
                 "INSERT OR IGNORE INTO pq_dev_keys (device_sign, root, mldsa, since_ms) VALUES (?1, ?2, ?3, ?4)",
-                params![&dev[..], &root[..], k, rec.issued_at_ms],
+                params![&rec.cert.device_sign_pub[..], &rec.cert.user_root_pub[..], k, rec.issued_at_ms],
             )?;
         }
         Ok(())
@@ -193,15 +219,20 @@ impl Core {
         Ok(jsons)
     }
 
-    /// Our attestation of `cert` (one of our devices): the record that device sent of itself if
-    /// it is a v2 for this certificate, else one we make (v2 once its claim came, v1 until then).
-    fn own_attestation(&self, cert: &DeviceCert, now_ms: i64) -> Result<PqCert> {
-        let dev = cert.device_sign_pub;
-        let stored: Option<Vec<u8>> = self
-            .store
-            .db
-            .query_row("SELECT record FROM pq_certs WHERE device_sign = ?1", params![&dev[..]], |r| r.get(0))
-            .optional()?;
+    /// Our attestation of one of our devices: the record we hold if it is a v2 for the device's
+    /// newest certificate, else one we make (v2 once its claim came, v1 until then). When the
+    /// record we hold names a newer certificate than `known`, another own device heard of it
+    /// first: we take that certificate, so we don't answer with a record for the old one.
+    fn own_attestation(&self, known: &DeviceCert, now_ms: i64) -> Result<PqCert> {
+        let dev = known.device_sign_pub;
+        let held = self.stored_pq_cert(&dev, now_ms)?;
+        let cert = match &held {
+            Some(h) if h.cert.replaces(known) => {
+                self.store_cert(&h.cert)?;
+                &h.cert
+            }
+            _ => known,
+        };
         let claim: Option<Vec<u8>> = self
             .store
             .db
@@ -210,15 +241,17 @@ impl Core {
         let claim_key = claim.and_then(|c| DeviceClaim::verify(&c).ok()).map(|c| c.device_mldsa_pub);
         let mine =
             if dev == self.dev.sign_public() { Some(self.pq_sign.public().to_vec()) } else { claim_key };
-        if let Some(r) = stored.and_then(|r| PqCert::verify(&r, now_ms).ok())
-            && r.cert == *cert
-            && (r.device_mldsa_pub.is_some() || mine.is_none())
-            && (mine.is_none() || r.device_mldsa_pub == mine)
+        if let Some(h) = &held
+            && h.cert == *cert
+            && (mine.is_none() || h.device_mldsa_pub == mine)
         {
-            return Ok(r);
+            return Ok(h.clone());
         }
+        // Kept whatever the clocks say: a record made here but not kept would be made again, and
+        // sent again, every round.
         let r = PqCert::make(&self.root, cert, mine.as_deref(), now_ms)?;
         self.keep_pq_cert(&r)?;
+        self.pin_device_key(&r)?;
         Ok(r)
     }
 
@@ -303,5 +336,172 @@ impl Core {
             return Ok(true);
         }
         Ok(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Core, Store};
+    use veasna_proto::identity::{DAY_MS, DeviceCert, DeviceKeys};
+    use veasna_proto::link::LinkRequest;
+    use veasna_proto::mldsa::PqCert;
+
+    const T0: i64 = 1_767_225_600_000;
+    /// One delivery round, as the engine runs them.
+    const ROUND: i64 = 30_000;
+    const MINUTE: i64 = 60_000;
+
+    fn store() -> Store {
+        Store::open(":memory:", &[7; 32]).expect("store")
+    }
+
+    /// Hands `to` what `from` queued for it and what `from` left in the account's own mailbox.
+    fn carry(from: &mut Core, to: &mut Core, from_now: i64, to_now: i64) {
+        for o in from.due(from_now).expect("due") {
+            if o.device_sign_pub != to.cert().device_sign_pub {
+                continue;
+            }
+            let ids: Vec<String> = o.envelopes.iter().map(|e| e.id.clone()).collect();
+            for e in &o.envelopes {
+                to.receive(e, to_now).expect("receive");
+            }
+            from.delivered(&o.device_sign_pub, &ids).expect("delivered");
+        }
+        if from.root() == to.root() {
+            for e in from.own_mail_due().expect("own mail") {
+                to.receive(&e, to_now).expect("receive");
+            }
+        }
+    }
+
+    /// Alice's first device, a second one linked to it, and her contact Bob.
+    fn alice_twice_and_bob() -> (Core, Core, Core) {
+        let mut one = Core::create(store(), "Alice", T0).expect("one");
+        let mut bob = Core::create(store(), "Bob", T0).expect("bob");
+        let link = bob.card_link("", &[], T0).expect("link");
+        one.add_contact(&link, "", T0).expect("add");
+        carry(&mut one, &mut bob, T0 + 1, T0 + 1);
+        bob.accept_contact(&one.root(), T0 + 2).expect("accept");
+        carry(&mut bob, &mut one, T0 + 3, T0 + 3);
+        let keys = DeviceKeys::generate();
+        let req = LinkRequest::new(&keys.sign_public(), &keys.enc_public(), "Laptop", "test");
+        let grant = one.grant_link(&req, T0 + 4).expect("grant");
+        let two = Core::from_link(store(), &grant, keys, T0 + 5).expect("two");
+        (one, two, bob)
+    }
+
+    /// Signs `dev` a new certificate, as an app that renews them does.
+    fn renewed(dev: &Core, seq: u64, issued_ms: i64) -> DeviceCert {
+        let c = dev.cert();
+        let until = issued_ms + 365 * DAY_MS;
+        DeviceCert::issue(&dev.root, c.device_sign_pub, c.device_enc_pub, seq, issued_ms, until)
+    }
+
+    /// Every envelope a device has made or taken.
+    fn envelopes(c: &Core) -> i64 {
+        c.store.db.query_row("SELECT count(*) FROM envelopes", [], |r| r.get(0)).expect("count")
+    }
+
+    /// Runs `rounds` delivery rounds on two devices of one account, `ahead` ms apart by their
+    /// clocks, and says in which rounds one of them made something to send.
+    fn sending_rounds(one: &mut Core, two: &mut Core, ahead: i64, start: i64, rounds: i64) -> Vec<i64> {
+        let mut sent = Vec::new();
+        for r in 0..rounds {
+            let (t1, t2) = (start + ahead + r * ROUND, start + r * ROUND);
+            let before = envelopes(one) + envelopes(two);
+            for (dev, t) in [(&mut *one, t1), (&mut *two, t2)] {
+                dev.announce_self(t).expect("announce");
+                dev.sync_contacts(t).expect("contacts");
+                dev.announce_pq(t).expect("keys");
+                dev.announce_pq_sig(t).expect("attestations");
+            }
+            if envelopes(one) + envelopes(two) > before {
+                sent.push(r);
+            }
+            carry(one, two, t1 + 1, t2 + 1);
+            carry(two, one, t2 + 2, t1 + 2);
+        }
+        sent
+    }
+
+    #[test]
+    fn a_renewed_certificate_replaces_the_old_one() {
+        let (one, two, bob) = alice_twice_and_bob();
+        let old = two.cert().clone();
+        let new = renewed(&two, 2, T0 + 1000);
+        for c in [&old, &new, &old] {
+            one.store_cert(c).expect("own device");
+            bob.store_cert(c).expect("contact's device");
+        }
+        let now = T0 + 2000;
+        assert_eq!(one.own_devices(now).expect("own").len(), 2, "each device once");
+        for who in [&one, &bob] {
+            let kept = who.devices_of(&two.root(), now).expect("devices");
+            let same: Vec<_> = kept.iter().filter(|c| c.device_sign_pub == old.device_sign_pub).collect();
+            assert_eq!(same, [&new], "one certificate, the newest");
+        }
+    }
+
+    #[test]
+    fn devices_whose_clocks_differ_stop_sending() {
+        let (mut one, mut two, _) = alice_twice_and_bob();
+        let sent = sending_rounds(&mut one, &mut two, 10 * MINUTE, T0 + MINUTE, 40);
+        assert!(sent.iter().all(|r| *r < 4), "still sending in rounds {sent:?}");
+    }
+
+    #[test]
+    fn a_record_saved_with_a_later_time_is_replaced_once() {
+        // As an earlier version left it: another own device's v1 record for this one, dated by a
+        // clock that is a day ahead.
+        let (_, mut two, _) = alice_twice_and_bob();
+        let v1 = PqCert::make(&two.root, two.cert(), None, T0 + DAY_MS).expect("v1");
+        two.keep_pq_cert(&v1).expect("saved");
+        let me = two.cert().device_sign_pub;
+        two.announce_pq_sig(T0 + MINUTE).expect("first");
+        let kept = two.stored_pq_cert(&me, T0 + MINUTE).expect("read").expect("held");
+        assert!(kept.device_mldsa_pub.is_some(), "its own v2 is kept");
+        let made = envelopes(&two);
+        for r in 1..10 {
+            assert!(!two.announce_pq_sig(T0 + MINUTE + r * ROUND).expect("again"), "round {r}");
+        }
+        assert_eq!(envelopes(&two), made);
+    }
+
+    #[test]
+    fn a_device_that_keeps_attesting_an_old_certificate_gets_no_answer() {
+        // The other device runs an app that makes a fresh record for the old certificate again
+        // and again.
+        let (mut one, two, _) = alice_twice_and_bob();
+        let third = Core::restore(store(), &one.phrase(), "Alice", T0 + 10).expect("third");
+        let new = renewed(&third, 2, T0 + 20);
+        one.store_cert(&new).expect("new");
+        one.announce_pq_sig(T0 + MINUTE).expect("first");
+        let made = envelopes(&one);
+        for r in 1..10 {
+            let now = T0 + MINUTE + r * ROUND;
+            let old = PqCert::make(&two.root, third.cert(), None, now).expect("old");
+            one.take_pq_cert(two.cert(), &hex::encode(&old.raw), now).expect("take");
+            assert!(!one.announce_pq_sig(now).expect("quiet"), "round {r}");
+        }
+        assert_eq!(envelopes(&one), made);
+        let kept = one.known_device(&new.device_sign_pub, T0 + DAY_MS).expect("read");
+        assert_eq!(kept.as_ref(), Some(&new));
+    }
+
+    #[test]
+    fn devices_that_know_different_certificates_agree_and_stop_sending() {
+        // A third device renewed its certificate; only device two heard, and it is off now.
+        for (seq, ahead) in [(2, 3_000), (2, -3_000), (1, 3_000), (1, -3_000)] {
+            let (mut one, mut two, _) = alice_twice_and_bob();
+            let third = Core::restore(store(), &one.phrase(), "Alice", T0 + 10).expect("third");
+            one.store_cert(third.cert()).expect("old");
+            two.store_cert(&renewed(&third, seq, T0 + MINUTE)).expect("new");
+            let sent = sending_rounds(&mut one, &mut two, ahead, T0 + 2 * MINUTE, 20);
+            assert!(sent.iter().all(|r| *r < 5), "seq {seq}, {ahead} ms: still sending in {sent:?}");
+            let id = third.cert().device_sign_pub;
+            let now = T0 + 20 * MINUTE;
+            let known = |c: &Core| c.known_device(&id, now).expect("read").expect("known").issued_at_ms;
+            assert_eq!((known(&one), known(&two)), (T0 + MINUTE, T0 + MINUTE), "both hold the newest");
+        }
     }
 }
