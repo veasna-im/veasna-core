@@ -12,10 +12,13 @@ pub struct AppStatus {
     pub fingerprint: String,
     /// The 24 words were shown and checked.
     pub backed_up: bool,
+    /// Another device of the account removed this one: show that, and offer to erase the account
+    /// here (`erase_removed_account`).
+    pub removed: bool,
 }
 
 /// One change for the app. `kind`: `request`, `accepted`, `message`, `updated`, `file`, `read`,
-/// `profile`, `badges`, `refresh`, `devices`, `nearby` (Nearby changed: read `nearby_state`), or for a code this phone showed `paired` (with the
+/// `profile`, `badges`, `refresh`, `devices`, `removed` (this device was removed: read `status`), `nearby` (Nearby changed: read `nearby_state`), or for a code this phone showed `paired` (with the
 /// new contact) or `pair_failed` (with `error`).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct UiEvent {
@@ -58,6 +61,7 @@ impl UiEvent {
             Event::ProfileChanged { root_hex } => Self::simple("profile", &root_hex),
             Event::BadgesChanged { root_hex } => Self::simple("badges", &root_hex),
             Event::ContactsChanged | Event::HistoryAdded { .. } => Self::simple("refresh", ""),
+            Event::DeviceRemoved => Self::simple("removed", ""),
             Event::DevicesChanged { root_hex } => Self::simple("devices", &root_hex),
             Event::RelayAdminLinked => Self::simple("relay_admin", ""),
             Event::GroupChanged { group_hex } => Self::simple("group", &group_hex),
@@ -437,6 +441,15 @@ pub struct DeviceView {
     pub name: String,
     pub this_device: bool,
     pub since_ms: i64,
+}
+
+/// What removing a device did.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct RemovedDevice {
+    /// Groups that got a new key.
+    pub groups_changed: u32,
+    /// Groups where only an admin can change the key, by title.
+    pub groups_open: Vec<String>,
 }
 
 /// The 4 pictures of the link check, and their names for screen readers.

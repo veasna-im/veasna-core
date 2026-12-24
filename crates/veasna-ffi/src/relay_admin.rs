@@ -16,6 +16,7 @@ fn admin_error(e: NetError) -> crate::VeasnaError {
         NetError::Protocol(_) => {
             "The relay answered something this app can't read. Update the app or the relay.".into()
         }
+        NetError::Removed => crate::REMOVED.into(),
         NetError::Cancelled => "Transfer cancelled.".into(),
     })
 }

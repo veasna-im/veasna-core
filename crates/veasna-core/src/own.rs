@@ -47,19 +47,14 @@ impl Core {
             }
             Kind::Revocation => {
                 let rev = Revocation::verify(&record)?;
-                if rev.user_root_pub != root || rev.revoked_device_sign_pub == self.cert().device_sign_pub {
-                    // Our own device is never revoked by a note: that needs the person (§2.3).
+                if rev.user_root_pub != root {
                     return Ok(Event::Ignored);
                 }
-                let n = self.store.db.execute(
-                    "INSERT OR IGNORE INTO revocations (root, device_sign, raw) VALUES (?1, ?2, ?3)",
-                    params![&root[..], &rev.revoked_device_sign_pub[..], &rev.to_bytes()[..]],
-                )?;
-                self.store.db.execute(
-                    "DELETE FROM outbox WHERE device_sign = ?1",
-                    params![&rev.revoked_device_sign_pub[..]],
-                )?;
-                n > 0
+                let new = self.take_notice(&rev)?;
+                if rev.revokes(self.cert()) {
+                    return Ok(if new { Event::DeviceRemoved } else { Event::Duplicate });
+                }
+                new
             }
             _ => return Ok(Event::Ignored),
         };
@@ -86,6 +81,7 @@ impl Core {
     /// is 6 hours old, and once to every approved contact that hasn't had it. Returns true when
     /// something was queued.
     pub fn announce_self(&mut self, now_ms: i64) -> Result<bool> {
+        let reminded = self.remind_own_notices(now_ms)?;
         let me = self.root();
         let told: Vec<String> =
             self.store.meta(META_TOLD)?.and_then(|j| serde_json::from_slice(&j).ok()).unwrap_or_default();
@@ -98,7 +94,7 @@ impl Core {
             .map_or(0, i64::from_be_bytes);
         let own_due = now_ms - last >= ANNOUNCE_EVERY_MS;
         if !own_due && untold.is_empty() {
-            return Ok(false);
+            return Ok(reminded);
         }
         let hlc = self.next_hlc(now_ms)?;
         let cert = self.cert().to_bytes();
@@ -128,6 +124,7 @@ impl Core {
                     params![env.id, &d.device_sign_pub[..], &root[..], now_ms + crate::OUTBOX_TTL_MS],
                 )?;
             }
+            self.queue_own_notices(&tx, root, hlc, now_ms)?;
             told.push(hex::encode(root));
         }
         tx.execute(
