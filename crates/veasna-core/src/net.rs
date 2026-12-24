@@ -471,7 +471,7 @@ impl Node {
         let home = homes.iter().find(|r| r.is_connected()).map(|r| r.url().to_string());
         let (waiting, relay_list_seq) = {
             let c = self.core();
-            let waiting = c.due(i64::MAX / 2).map(|d| d.iter().map(|o| o.envelopes.len()).sum()).unwrap_or(0);
+            let waiting = c.waiting(now_ms()).map(|d| d.iter().map(|o| o.envelopes.len()).sum()).unwrap_or(0);
             (waiting, c.relay_list(now_ms()).ok().flatten().map(|l| l.seq))
         };
         NetStatus {
@@ -1082,6 +1082,9 @@ impl Node {
 
     /// Starts a push for every device with due envelopes that aren't already on their way.
     fn start_pushes(self: &Arc<Self>) {
+        if let Err(e) = self.core().expire_outbox(now_ms()) {
+            tracing::warn!("expiring old mail: {e}");
+        }
         let due = match self.core().due(now_ms()) {
             Ok(d) => d,
             Err(e) => {
