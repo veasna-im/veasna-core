@@ -4,6 +4,7 @@ Plain-language notes for people who use or build on veasna-core. Newest first.
 
 ## Unreleased
 
+- A message that hasn't left this device no longer shows as read. A read mark is only a time (PROTOCOL §4.5), so when the contact read a later message, older ones still waiting to go out got the read tick too. Nothing changes on the wire.
 - Two linked devices no longer send their post-quantum records (`pq_cert`, PROTOCOL §2.4.1) to every contact again on each round. It happened while their clocks differed, or for as long as they knew different certificates for one of the account's devices. Every device now picks the same certificate and the same record (`DeviceCert::replaces`, PROTOCOL §2.2), so they agree after a round or two and stop.
 - No crash when the app closes while it is still saving: `Node::shutdown` now also stops the background loops and closes the database (new `Core::close`), so nothing uses SQLCipher while the process exits. Before, those loops also kept running after an account was closed or switched. Calls on the engine after `shutdown` return an error. The command line app says goodbye and closes the account on `quit`.
 - Ephemeral cross-network shake matching (PROTOCOL §9.9, issue #91): specified throwaway endpoint ownership signature, exact 5-char lowercase geohash `area`, lower-`session_pub` initiator rule, commit-then-reveal 4-emoji SAS bound to the Noise handshake hash (reusing §8's emoji table), limits, and known limits. Added pure-function codec in `veasna_proto::shake` and test vector `shake`.

@@ -130,10 +130,14 @@ impl Core {
         )?;
         tx.execute(
             // Read implies delivered, except a file message: its tick waits for the file (§4.5).
+            // The mark is only a time, so it also covers what is still waiting here: a message that
+            // no device of theirs took, nor their relay mailbox, can't have been read.
             "UPDATE messages SET read = 1,
                  delivered = CASE WHEN json_extract(body, '$.blob') IS NULL THEN 1 ELSE delivered END
-             WHERE conv = ?1 AND outgoing = 1 AND read = 0 AND hlc_ms <= ?2",
-            params![&conv[..], up_to],
+             WHERE conv = ?1 AND outgoing = 1 AND read = 0 AND hlc_ms <= ?2
+               AND (delivered = 1 OR NOT EXISTS (SELECT 1 FROM outbox o
+                    WHERE o.env_id = messages.env_id AND o.root = ?3 AND o.mailed = 0))",
+            params![&conv[..], up_to, &peer[..]],
         )?;
         tx.commit()?;
         Ok(Event::MessagesRead { contact_hex, by_me: false })

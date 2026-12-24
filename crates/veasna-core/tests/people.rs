@@ -129,3 +129,32 @@ fn a_long_text_goes_as_several_messages_in_order() {
     assert_eq!(texts.join("\n"), long, "in order, cut at line breaks");
     assert_eq!(first.text, texts[0]);
 }
+
+#[test]
+fn a_message_still_waiting_here_is_not_read() {
+    // Alice's first message can't go out. Bob reads a later one, and his read mark is only a time.
+    let (mut a, mut b) = friends();
+    let stuck = a.send_text(&b.root(), "stuck", None, T0 + 10).expect("send");
+    let later = a.send_text(&b.root(), "later", None, T0 + 20).expect("send");
+    let out = a.due(T0 + 21).expect("due").remove(0);
+    let first = out.envelopes.iter().find(|e| e.id == stuck.env_id).expect("stuck").clone();
+    let second = out.envelopes.iter().find(|e| e.id == later.env_id).expect("later").clone();
+    b.receive(&second, T0 + 22).expect("receive");
+    a.delivered(&out.device_sign_pub, std::slice::from_ref(&second.id)).expect("ack");
+    assert!(b.mark_read(&a.root(), T0 + 23).expect("mark"));
+    carry(&mut b, &mut a, T0 + 24);
+    let see = |a: &Core, id: i64| a.message(id).expect("m").expect("m");
+    assert!(see(&a, later.id).read);
+    let m = see(&a, stuck.id);
+    assert!(!m.read && !m.delivered, "it never left: {m:?}");
+
+    // It arrives after all, and Bob's next mark covers it.
+    b.receive(&first, T0 + 30).expect("receive");
+    a.delivered(&out.device_sign_pub, std::slice::from_ref(&first.id)).expect("ack");
+    assert!(see(&a, stuck.id).delivered);
+    let last = a.send_text(&b.root(), "last", None, T0 + 40).expect("send");
+    carry(&mut a, &mut b, T0 + 41);
+    assert!(b.mark_read(&a.root(), T0 + 42).expect("mark"));
+    carry(&mut b, &mut a, T0 + 43);
+    assert!(see(&a, stuck.id).read && see(&a, last.id).read);
+}

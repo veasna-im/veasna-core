@@ -851,7 +851,8 @@ apps can safely ignore.
 `read_up_to_ms` = the `hlc_ms` of the newest incoming message, to the contact and its own devices,
 only when it moved forward and only for approved contacts. A receiver from the contact shows the read
 tick (✓✓) on every outgoing message with `hlc_ms ≤ read_up_to_ms` (which also counts as
-delivered). A receiver on the reader's own device moves its own read mark, so the unread count
+delivered), except one it still holds itself: a message that no device of the contact and none of
+their relay mailboxes has taken yet was not read, whatever its time. A receiver on the reader's own device moves its own read mark, so the unread count
 clears there too.
 
 **Who gets the profile, badges and stamp.** On becoming approved contacts, each side sends the
