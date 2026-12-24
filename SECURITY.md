@@ -16,7 +16,7 @@ These are in scope: veasna-core, veasna-desktop, veasna-relay and the protocol i
 | Someone forges a message from you | Each envelope is signed with Ed25519 by a device certified by your root key (§2.2, §4.2) |
 | A relay learns who your contacts are | Mailbox passes reveal no identities (§9.1). The beacon changes daily (§6.3). |
 | A man in the middle when you add a contact | Safety numbers (§2.5). Pairing codes use SPAKE2, so a wrong code fails (§3.2). |
-| A lost or stolen device | Revoke it (§2.3). Local data is encrypted with SQLCipher and the OS keychain. |
+| A lost or stolen device | Local data is encrypted with SQLCipher and the OS keychain. Remove the device in Settings → Devices (§4.7.1): the app on it stops, and contacts, groups and your other devices stop writing to it. See the limit below. |
 | Spam from strangers | One pending request per sender, and no files until you accept (§3.3) |
 
 ## Known limits (v0.1)
@@ -27,5 +27,8 @@ These are in scope: veasna-core, veasna-desktop, veasna-relay and the protocol i
 - **No post-quantum protection yet** in Lite (§2.4).
 - **Metadata:** a relay sees that two endpoint ids exchange packets, and when. It never sees the
   content or the account behind them.
-- **Device linking copies the root seed** to the new device (§8). Losing any linked device means
-  the root should be replaced.
+- **Device linking copies the root seed** to the new device (§8). Removing a lost device (§4.7.1)
+  stops the app on it, but not someone who gets the seed out of it, for example because it was
+  unlocked: they can add a device again, or remove yours (your messages stay on them). Then make a new account and tell your contacts. Messages
+  already on the lost device stay there, and a device that never goes online never hears it was
+  removed.

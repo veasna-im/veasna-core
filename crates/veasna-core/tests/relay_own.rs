@@ -109,3 +109,40 @@ async fn a_wallpaper_choice_follows_the_other_devices_through_the_relay() {
         "both devices show one choice"
     );
 }
+
+/// A lost phone is off when it is removed, and the device that removed it is off when the phone
+/// comes back. It hears of it from the account's own mailbox (PROTOCOL §4.7.1).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_device_that_was_away_hears_of_it_through_the_relay() {
+    let Some(m) = relay() else {
+        eprintln!("skipped: set VEASNA_TEST_RELAY and VEASNA_TEST_RELAY_ID");
+        return;
+    };
+    let a = Node::start(Core::create(store(1), "Alice", now()).expect("device 1"), cfg(&m))
+        .await
+        .expect("device 1 online");
+    let link = |a: &Node, key: u8| {
+        let dev = DeviceKeys::generate();
+        let request = LinkRequest::new(&dev.sign_public(), &dev.enc_public(), "Phone", "test");
+        let grant = a.core().grant_link(&request, now()).expect("grant");
+        Core::from_link(store(key), &grant, dev, now()).expect("linked")
+    };
+    let lost = link(&a, 2);
+    let kept = link(&a, 3);
+    let gone = lost.cert().device_sign_pub;
+    assert_eq!(a.core().own_devices(now()).expect("devices").len(), 3);
+
+    a.core().remove_own_device(&gone, now()).expect("remove");
+    a.kick();
+    until("the notice to be in the mailbox", || a.core().own_mail_due().expect("own mail").is_empty()).await;
+    a.shutdown().await;
+
+    // The third device learns it, and leaves it there for the lost one.
+    let kept = Node::start(kept, cfg(&m)).await.expect("device 3 online");
+    until("device 3 to drop it", || kept.core().own_devices(now()).expect("devices").len() == 2).await;
+    let lost = Node::start(lost, cfg(&m)).await.expect("the lost phone comes online");
+    until("the lost phone to stop", || lost.core().removed().expect("removed")).await;
+    assert!(!kept.core().removed().expect("removed"));
+    kept.shutdown().await;
+    lost.shutdown().await;
+}

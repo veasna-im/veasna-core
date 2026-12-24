@@ -193,6 +193,9 @@ pub enum NetError {
     /// Pairing with a code failed; the text says why in plain words.
     #[error("{0}")]
     Pairing(String),
+    /// Another device of the account removed this one (§4.7.1): it stays offline.
+    #[error("this device was removed from the account")]
+    Removed,
     /// The user cancelled an in-flight blob transfer.
     #[error("transfer cancelled")]
     Cancelled,
@@ -291,6 +294,9 @@ fn endpoint_id(key: &PublicKey) -> NetResult<iroh::EndpointId> {
 impl Node {
     /// Binds the endpoint with the device signing key and starts the accept and delivery loops.
     pub async fn start(mut core: Core, cfg: NetConfig) -> NetResult<Arc<Self>> {
+        if core.removed().map_err(|e| NetError::Bind(e.to_string()))? {
+            return Err(NetError::Removed);
+        }
         let secret = SecretKey::from_bytes(&core.endpoint_secret());
         let mut cfg = cfg;
         // The list built into this crate is taken only when it is newer than the one in the store,
@@ -712,6 +718,15 @@ impl Node {
         }
     }
 
+    /// This device was removed (§4.7.1): it ends its connections and stops working in the
+    /// background. The database stays open, so the app can still say so, and erase it.
+    async fn go_offline(&self) {
+        self.endpoint.close().await;
+        for l in self.loops.lock().unwrap_or_else(|p| p.into_inner()).drain(..) {
+            l.abort();
+        }
+    }
+
     /// The relay our endpoint is homed on now, if connected.
     fn home_relay(&self) -> Option<String> {
         use iroh::Watcher as _;
@@ -888,7 +903,7 @@ impl Node {
 
     async fn serve(&self, conn: &Connection, mut send: SendStream, mut recv: RecvStream) -> NetResult<()> {
         let remote: PublicKey = *conn.remote_id().as_bytes();
-        let Message::Hello { cert_hex, hint, relay_list, .. } = timed(read_msg(&mut recv)).await? else {
+        let Message::Hello { cert_hex, hint, relay_list, app, .. } = timed(read_msg(&mut recv)).await? else {
             return Err(NetError::Protocol("expected hello".into()));
         };
         self.take_relay_list(&relay_list);
@@ -902,8 +917,8 @@ impl Node {
                     Err("certificate is not for this connection".into())
                 }
             })
-            .and_then(|c| match self.core().is_blocked(&c.user_root_pub) {
-                Ok(false) => Ok(c),
+            .and_then(|c| match self.core().admits(&c) {
+                Ok(true) => Ok(c),
                 _ => Err("blocked".into()),
             });
         let cert = match check {
@@ -915,6 +930,7 @@ impl Node {
             }
         };
         self.note_hint(&remote, hint.as_ref());
+        let _ = self.core().note_own_device(&cert, Some(&app), now);
         // A device that reached us can be reached the same way (PROTOCOL §6.4): mail for it goes
         // out even when we never heard its beacon and its card had no address. These are fresh, so
         // they replace what we knew (an app that restarted listens on a new port).
@@ -1038,6 +1054,9 @@ impl Node {
     /// still being dialled. Offline devices back off in the outbox (5 s up to 1 h).
     async fn delivery_loop(self: Arc<Self>) {
         loop {
+            if self.core().removed().unwrap_or(false) {
+                return self.go_offline().await;
+            }
             // A contact was approved or removed: mailbox sessions register their passes again.
             let passes = self.core().own_passes().unwrap_or_default();
             {
@@ -1235,7 +1254,7 @@ impl Node {
         }
         let result = timed(async {
             match read_msg(&mut recv).await? {
-                Message::HelloOk { cert_hex, hint, relay_list, .. } => {
+                Message::HelloOk { cert_hex, hint, relay_list, app, .. } => {
                     self.take_relay_list(&relay_list);
                     let c = DeviceCert::verify_hex(&cert_hex, now_ms(), &[])
                         .map_err(|e| NetError::Protocol(e.to_string()))?;
@@ -1246,6 +1265,7 @@ impl Node {
                         return Err(NetError::Protocol("device key mismatch".into()));
                     }
                     self.note_hint(device, hint.as_ref());
+                    let _ = self.core().note_own_device(&c, Some(&app), now_ms());
                 }
                 Message::Refused { reason } => return Err(NetError::Refused(reason)),
                 _ => return Err(NetError::Protocol("unexpected reply".into())),

@@ -33,6 +33,7 @@ mod pqsig;
 pub mod quickdrop;
 pub mod relay_admin;
 pub mod relays;
+mod removal;
 pub mod status;
 pub mod sticker_maker;
 pub mod stickers;
@@ -46,6 +47,7 @@ pub use endorse::{EndorseState, Received};
 pub use error::{Error, Result};
 pub use own::OwnDevice;
 pub use people::{AvatarChange, Person, Reputation};
+pub use removal::Removal;
 pub use store::Store;
 
 use rusqlite::{OptionalExtension, params};
@@ -271,6 +273,9 @@ pub enum Event {
     DevicesChanged {
         root_hex: String,
     },
+    /// Another device of this account removed this one (§4.7.1): it is offline from now on. The
+    /// app locks what it shows and offers to erase it.
+    DeviceRemoved,
     /// An own device filled in older chat history (§7.2): reload chats, don't notify.
     HistoryAdded {
         count: u32,
@@ -1029,6 +1034,9 @@ impl Core {
         if known.is_some() {
             return Ok(Event::Duplicate);
         }
+        if self.removed()? {
+            return Err(veasna_proto::Error::Revoked.into());
+        }
         if env.recipients.is_empty() && matches!(env.kind.as_str(), "cert" | "revocation") {
             return self.take_announcement(env, now_ms);
         }
@@ -1047,6 +1055,7 @@ impl Core {
             return Err(veasna_proto::Error::Revoked.into());
         }
         self.heard(&sender, opened.hlc_ms, now_ms)?;
+        self.note_own_device(&opened.sender_cert, None, opened.hlc_ms.min(now_ms))?;
         let me = self.root();
         let body = Body::parse(&opened.body_json);
         // ML-DSA attestations prove themselves (§2.4.1): take them before the pins are checked,

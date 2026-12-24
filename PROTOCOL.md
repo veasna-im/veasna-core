@@ -909,7 +909,8 @@ clear**, in an envelope with no recipients:
   `payload_nonce`.
 - A receiver checks the id, then verifies the record (§2.2 or §2.3) and checks that its root is
   `conv_uid`. It keeps records of its own account and of its contacts, and ignores the rest.
-- A revocation of the receiving device itself is never applied from an announcement.
+- A receiver keeps a revocation of the receiving device itself too, once its signature checks out
+  (§4.7.1). *Note:* before 2026-12-24 this section said to ignore it, so older apps do.
 
 **When a device announces itself:**
 - to its own relay mailbox (§9.2) at start and every 6 hours. Fetching devices do **not**
@@ -918,6 +919,39 @@ clear**, in an envelope with no recipients:
 
 A device also learns another device of its own account from any envelope that device signed.
 Vector: `cert_announcement`.
+
+#### 4.7.1 Removing a device
+
+A person removes a lost device from another device of the account. The format is that of §2.3 and
+§4.7; nothing new is on the wire.
+
+**The device that removes** MUST NOT remove itself (signing out does that). It:
+- signs one revocation with the root key, `rev_seq` one above the highest it knows, and stores it.
+  Removing a device that is removed already does nothing;
+- drops everything queued for that device;
+- sends the revocation once: to its other devices, the removed one included, to its own relay
+  mailbox, and to each approved contact;
+- changes the key of every group it may change (§4.8.7). In a group where only an admin may, the
+  app names the group, so the person can ask an admin.
+
+**Everyone else** keeps the revocation and MUST NOT send it on when it arrives. From then on
+nothing is sealed or sent to that device, its connections are refused, and envelopes it signs are
+refused. Two rules reach those who weren't there:
+- with its own certificate, a device sends a contact it announces itself to for the first time
+  (§4.7) the account's revocations, the 32 newest;
+- a device leaves the revocations it holds that are 14 days old or more in its own relay mailbox,
+  at most once in 14 days, for a device linked after the relay dropped them.
+
+**The removed device**, when a revocation signed by its own root names its own device key, stops:
+it closes its connections, sends and takes nothing, and doesn't start its network again, also
+after a restart. The app shows that it was removed and offers to erase the account there. It
+erases nothing by itself. A device that is linked again has new device keys, so an old revocation
+never matches it.
+
+**What this can't do.** Every linked device holds the root seed (§8). Removal stops the app on the
+lost device, and anything that signs with its device key. It doesn't stop someone who takes the
+root seed out of an unlocked device: they can certify a new device. Only a new account (new 24
+words) does.
 
 ### 4.8 Groups
 
@@ -2777,6 +2811,7 @@ HLC (§4.1) keeps a device's own envelopes in order even when its clock steps ba
 
 | Date | Change |
 |---|---|
+| 2026-12-24 | §4.7.1 Removing a device (new): who sends the revocation, once; the removed device stops when it hears of it. §4.7: a revocation of the receiving device is no longer ignored. No format change. |
 | 2026-12-24 | §2.2: which of two certificates for one device counts when their `seq` is equal. §2.4.1: which attestation Lite keeps for a device (newer certificate, then v2 over v1, then the date), so own devices settle and don't send records again every round. No wire change. |
 | 2026-12-21 | §2.6: badge bit 5 Early Bird (nokor-im/nokor, owner request), display only: it doesn't count as a badge for endorsing, points, `@@name` keeping; relays give it the badge mailbox limits. No new field. |
 | 2026-12-21 | §4.8.7 admins and the owner (nokor-im/nokor #323, owner decisions 2026-12-21; replaces the same day's any-admin demote and takeover): one owner per managed group (`owner_hex`, else the earliest admin by `order_hex`); only the owner removes admins or takes them out; admins and the owner remove other members, make admins, rename; admins step down; the owner hands ownership to another admin; the owner leaving passes it to the successor, the last admin leaving to the earliest member. §4.8.7.1: an owner gone 30 days is replaced by the successor with signed votes from 2/3 of the other members, asked and voted by the apps themselves (`group_succession_ask`, `group_succession_vote`, `votes`); the replaced owner can claim the group back within 6 months, during which the new owner can't hand ownership on (`prev_owner_hex`, `succeeded_ms`). `displaced_hex` and take over / take back are gone. §4.8.7.2 unchanged in spirit (now over members, order, admins, owner and title). Optional fields only; no version bump. |

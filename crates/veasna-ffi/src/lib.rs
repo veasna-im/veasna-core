@@ -70,6 +70,12 @@ pub fn plain(e: veasna_core::Error) -> VeasnaError {
     })
 }
 
+pub(crate) const REMOVED: &str = "This device was removed from your account.";
+
+fn erase_error(e: std::io::Error) -> VeasnaError {
+    fail(format!("Could not erase everything: {e}. Try again."))
+}
+
 /// Network failures while pairing or linking, in plain words.
 fn pair_error(e: NetError) -> VeasnaError {
     fail(match e {
@@ -210,6 +216,8 @@ pub struct Messenger {
     link_offer: Mutex<Option<LinkOffer>>,
     /// The Nearby run, while it is on (§6.6).
     nearby: std::sync::Mutex<Option<Arc<veasna_core::nearby::Nearby>>>,
+    /// Another device of the account removed this one (§4.7.1); the account stays closed.
+    removed: std::sync::atomic::AtomicBool,
     /// The app is in the background, as it last said (`set_app_background`).
     background: std::sync::atomic::AtomicBool,
 }
@@ -263,6 +271,10 @@ impl Messenger {
 
     /// Starts the device for an open account and passes its events to the app.
     async fn start(self: &Arc<Self>, core: Core) -> Res<()> {
+        if core.removed().map_err(plain)? {
+            self.removed.store(true, std::sync::atomic::Ordering::Relaxed);
+            return Err(fail(REMOVED));
+        }
         let node = Node::start(core, self.net_config()?)
             .await
             .map_err(|e| fail(format!("Could not start the network: {e}.")))?;
@@ -305,6 +317,10 @@ impl Messenger {
                             break;
                         }
                     }
+                    Ok(Event::DeviceRemoved) => {
+                        this.close_removed().await;
+                        break;
+                    }
                     Ok(ev) => {
                         if let Some(ui) = UiEvent::of(ev) {
                             this.emit(ui);
@@ -319,6 +335,17 @@ impl Messenger {
         });
         *self.node.lock().await = Some(node);
         Ok(())
+    }
+
+    /// Another device removed this one: closes the account, then tells the app.
+    async fn close_removed(&self) {
+        self.removed.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.stop_waiting();
+        let node = self.node.lock().await.take();
+        if let Some(node) = node {
+            node.shutdown().await;
+        }
+        self.emit(UiEvent::simple("removed", ""));
     }
 
     fn new_store(&self, key: &[u8]) -> Res<Store> {
@@ -413,6 +440,7 @@ impl Messenger {
             waiting: std::sync::Mutex::new(None),
             link_offer: Mutex::new(None),
             nearby: std::sync::Mutex::new(None),
+            removed: std::sync::atomic::AtomicBool::new(false),
             background: std::sync::atomic::AtomicBool::new(false),
         })
     }
@@ -424,6 +452,7 @@ impl Messenger {
 
     pub async fn status(&self) -> AppStatus {
         let account = self.db().exists();
+        let removed = account && self.removed.load(std::sync::atomic::Ordering::Relaxed);
         let backed_up = Settings::load(&self.data).backed_up;
         match self.node.lock().await.as_ref() {
             Some(n) => {
@@ -434,11 +463,17 @@ impl Messenger {
                     name: c.name().to_string(),
                     fingerprint: c.fingerprint(),
                     backed_up,
+                    removed,
                 }
             }
-            None => {
-                AppStatus { account, open: false, name: String::new(), fingerprint: String::new(), backed_up }
-            }
+            None => AppStatus {
+                account,
+                open: false,
+                name: String::new(),
+                fingerprint: String::new(),
+                backed_up,
+                removed,
+            },
         }
     }
 
@@ -775,8 +810,36 @@ impl Messenger {
                 id: d.device_hex,
                 this_device: d.this,
                 since_ms: d.issued_ms,
+                kind: d.kind,
+                last_seen_ms: d.seen_ms,
             })
             .collect())
+    }
+
+    /// Removes another device of this account (`id` from `own_devices`): it signs itself out when
+    /// it hears of it, and contacts, groups and our other devices stop writing to it. It still
+    /// holds the account's main secret, so the app says what this can't undo (SECURITY.md).
+    pub async fn remove_device(&self, id: String) -> Res<RemovedDevice> {
+        let node = self.node().await?;
+        let device = key32(&hex::decode(id).map_err(|_| fail("That device could not be found."))?)?;
+        let done = node.core().remove_own_device(&device, now()).map_err(plain)?;
+        node.kick();
+        Ok(RemovedDevice { groups_changed: done.groups_changed, groups_open: done.groups_open })
+    }
+
+    /// Erases the account from this device after another one removed it (`status().removed`).
+    pub async fn erase_removed_account(&self) -> Res<()> {
+        if !self.status().await.removed {
+            return Err(fail("Only an account that was removed from this device can be erased here."));
+        }
+        for e in std::fs::read_dir(&self.data).map_err(erase_error)? {
+            let path = e.map_err(erase_error)?.path();
+            if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) }
+                .map_err(erase_error)?;
+        }
+        *self.key.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        self.removed.store(false, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
     }
 
     /// Joins the code (or scanned QR link) a new device shows, and returns who asks. Nothing is
@@ -1602,5 +1665,46 @@ mod tests {
         m2.clone().open_account(vec![5; 32]).await.expect("open");
         assert!(m2.status().await.backed_up);
         m2.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_removed_phone_closes_stays_closed_and_can_be_erased() {
+        let dir = tempfile::tempdir().expect("dir");
+        let new = || {
+            let d = dir.path().to_string_lossy().into();
+            Messenger::new(d, "test/0".into(), "Test phone".into(), String::new())
+        };
+        let m = new();
+        m.clone().create_account(vec![5; 32], "Dara".into()).await.expect("create");
+        let me = m.own_devices().await.expect("devices")[0].id.clone();
+        assert!(m.remove_device(me).await.is_err(), "not the one in use");
+        assert!(m.erase_removed_account().await.is_err(), "not removed");
+        // Another device of the account removes this one.
+        let node = m.node().await.expect("node");
+        let mut other = Core::restore(
+            Store::open(":memory:", &[7; 32]).expect("store"),
+            &node.core().phrase(),
+            "Dara",
+            now(),
+        )
+        .expect("other");
+        let gone = node.core().cert().clone();
+        other.import_certs(&other.root(), &[hex::encode(gone.to_bytes())], now()).expect("cert");
+        other.remove_own_device(&gone.device_sign_pub, now()).expect("remove");
+        for e in other.own_mail_due().expect("mail") {
+            let _ = node.core().receive(&e, now());
+        }
+        drop(node);
+        m.shutdown().await;
+
+        let m = new();
+        assert!(m.clone().open_account(vec![5; 32]).await.is_err());
+        let s = m.status().await;
+        assert!(s.account && s.removed && !s.open);
+        m.erase_removed_account().await.expect("erase");
+        assert!(!m.status().await.account);
+        assert_eq!(std::fs::read_dir(dir.path()).expect("dir").count(), 0);
+        m.clone().create_account(vec![6; 32], "Dara".into()).await.expect("a fresh start");
+        m.shutdown().await;
     }
 }
