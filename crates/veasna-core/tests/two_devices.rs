@@ -732,7 +732,7 @@ fn a_file_in_a_mailbox_stays_queued_until_a_push_brings_it_and_then_settles() {
     assert_eq!(&b.file_bytes(m.id).expect("open")[..], b"zip bytes");
     // The ack ends it: nothing more is due, now or ever (no loop).
     a.delivered(&dev, std::slice::from_ref(&sent.env_id)).expect("ack");
-    assert!(a.due(i64::MAX / 4).expect("due").is_empty());
+    assert!(a.waiting(T0).expect("waiting").is_empty());
     assert!(a.due_for_mailbox(i64::MAX / 4).expect("mail").is_empty());
     assert!(b.wanted_blobs(&push).expect("need").is_empty(), "a repeat would ask nothing");
 }
@@ -750,7 +750,7 @@ fn the_same_file_sent_three_times_settles() {
     let ev = carry_blobs(&a, &mut b, &envs, T0 + 21);
     assert_eq!(ev.iter().filter(|e| matches!(e, Event::FileReady { .. })).count(), 3);
     assert!(b.wanted_blobs(&envs).expect("need").is_empty());
-    assert!(a.due(i64::MAX / 4).expect("due").is_empty());
+    assert!(a.waiting(T0).expect("waiting").is_empty());
 }
 
 #[test]
@@ -881,4 +881,36 @@ fn a_video_plays_from_the_chunks_that_arrived() {
     let held = bent.start(&sha, blob.len());
     held.push(&bad);
     assert!(b.read_range_from(m.id, 0, 10, &|s| bent.get(s)).is_err());
+}
+
+#[test]
+fn looking_at_the_queue_never_empties_it() {
+    // The connection status counts what waits. It once asked `due` about a time far ahead, which
+    // deleted every message that hadn't gone out yet.
+    let (mut a, b) = friends();
+    a.send_text(&b.root(), "are you there?", None, T0 + 10).expect("send");
+    let count = |c: &Core, at: i64| -> usize {
+        c.waiting(at).expect("waiting").iter().map(|o| o.envelopes.len()).sum()
+    };
+    let n = count(&a, T0 + 11);
+    assert!(n > 0);
+    a.due(i64::MAX / 2).expect("due");
+    assert_eq!(count(&a, T0 + 11), n, "asking what is due deletes nothing");
+
+    // Waiting for a retry still counts, and is not due.
+    let (dev, ids) = {
+        let o = &a.due(T0 + 11).expect("due")[0];
+        (o.device_sign_pub, o.envelopes.iter().map(|e| e.id.clone()).collect::<Vec<_>>())
+    };
+    a.retry_later(&dev, &ids, T0 + 11).expect("later");
+    assert!(a.due(T0 + 12).expect("due").is_empty());
+    assert_eq!(count(&a, T0 + 12), n);
+
+    // Too old: no longer sent, and gone once it is expired.
+    let late = T0 + veasna_core::OUTBOX_TTL_MS + 60_000;
+    a.expire_outbox(T0 + 12).expect("expire");
+    assert_eq!(count(&a, T0 + 12), n, "nothing is too old yet");
+    assert!(a.due(late).expect("due").is_empty());
+    a.expire_outbox(late).expect("expire");
+    assert_eq!(count(&a, T0 + 12), 0);
 }
