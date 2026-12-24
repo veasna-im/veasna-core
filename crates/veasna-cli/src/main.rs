@@ -612,7 +612,7 @@ async fn repl(node: Arc<Node>) {
                     }
                     None => println!("no relay list yet (run with --relay-list URL)"),
                 },
-                "waiting" => match node.core().due(i64::MAX / 2) {
+                "waiting" => match node.core().waiting(now()) {
                     Ok(list) if list.is_empty() => println!("nothing waiting to go out"),
                     Ok(list) => {
                         for o in list {

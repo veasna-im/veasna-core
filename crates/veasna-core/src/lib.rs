@@ -33,6 +33,7 @@ mod pqsig;
 pub mod quickdrop;
 pub mod relay_admin;
 pub mod relays;
+mod removal;
 pub mod status;
 pub mod sticker_maker;
 pub mod stickers;
@@ -46,6 +47,7 @@ pub use endorse::{EndorseState, Received};
 pub use error::{Error, Result};
 pub use own::OwnDevice;
 pub use people::{AvatarChange, Person, Reputation};
+pub use removal::Removal;
 pub use store::Store;
 
 use rusqlite::{OptionalExtension, params};
@@ -271,6 +273,9 @@ pub enum Event {
     DevicesChanged {
         root_hex: String,
     },
+    /// Another device of this account removed this one (§4.7.1): it is offline from now on. The
+    /// app locks what it shows and offers to erase it.
+    DeviceRemoved,
     /// An own device filled in older chat history (§7.2): reload chats, don't notify.
     HistoryAdded {
         count: u32,
@@ -1029,6 +1034,9 @@ impl Core {
         if known.is_some() {
             return Ok(Event::Duplicate);
         }
+        if self.removed()? {
+            return Err(veasna_proto::Error::Revoked.into());
+        }
         if env.recipients.is_empty() && matches!(env.kind.as_str(), "cert" | "revocation") {
             return self.take_announcement(env, now_ms);
         }
@@ -1047,6 +1055,7 @@ impl Core {
             return Err(veasna_proto::Error::Revoked.into());
         }
         self.heard(&sender, opened.hlc_ms, now_ms)?;
+        self.note_own_device(&opened.sender_cert, None, opened.hlc_ms.min(now_ms))?;
         let me = self.root();
         let body = Body::parse(&opened.body_json);
         // ML-DSA attestations prove themselves (§2.4.1): take them before the pins are checked,
@@ -2188,12 +2197,27 @@ impl Core {
     // Outbox
 
     /// What is due now, grouped per device (at most `envelopes::MAX_PUSH` each).
+    /// Only reads: what is too old is left out here and deleted by [`Core::expire_outbox`].
     pub fn due(&self, now_ms: i64) -> Result<Vec<Outgoing>> {
+        self.outgoing("o.next_at_ms <= ?1 AND o.expires_at_ms >= ?1", now_ms)
+    }
+
+    /// Everything still waiting to go out, due or not, grouped like [`Core::due`]. Only reads.
+    pub fn waiting(&self, now_ms: i64) -> Result<Vec<Outgoing>> {
+        self.outgoing("o.expires_at_ms >= ?1", now_ms)
+    }
+
+    /// Gives up on what has waited too long. `now_ms` must be the real time.
+    pub fn expire_outbox(&self, now_ms: i64) -> Result<()> {
         self.store.db.execute("DELETE FROM outbox WHERE expires_at_ms < ?1", params![now_ms])?;
-        let mut st = self.store.db.prepare(
+        Ok(())
+    }
+
+    fn outgoing(&self, which: &str, now_ms: i64) -> Result<Vec<Outgoing>> {
+        let mut st = self.store.db.prepare(&format!(
             "SELECT o.device_sign, o.root, e.json FROM outbox o JOIN envelopes e ON e.env_id = o.env_id
-             WHERE o.next_at_ms <= ?1 ORDER BY o.device_sign, e.hlc_ms",
-        )?;
+             WHERE {which} ORDER BY o.device_sign, e.hlc_ms",
+        ))?;
         let rows = st.query_map(params![now_ms], |r| {
             Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, String>(2)?))
         })?;
