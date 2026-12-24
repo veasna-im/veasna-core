@@ -266,10 +266,24 @@ async fn a_removed_device_goes_offline_and_stays_so() {
     carry(&mut phone, &mut laptop, now());
 
     let a = Node::start(phone, cfg()).await.expect("phone online");
-    let b = Node::start(laptop, cfg()).await.expect("laptop online");
+    let b = Node::start(laptop, NetConfig { app: "veasna-desktop/0".into(), ..cfg() })
+        .await
+        .expect("laptop online");
     for addr in b.addr().addrs {
         a.add_addr(&gone, addr);
     }
+    // The list says which device is which, once they have met.
+    a.core().wake(&gone).expect("wake");
+    a.kick();
+    for _ in 0..200 {
+        if a.core().own_devices(now()).expect("d")[1].seen_ms > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let listed = a.core().own_devices(now()).expect("d")[1].clone();
+    assert_eq!((listed.device_hex, listed.kind.as_str()), (hex::encode(gone), "computer"));
+    assert!(now() - listed.seen_ms < 60_000);
     let mut events = b.subscribe();
     a.core().remove_own_device(&gone, now()).expect("remove");
     a.kick();

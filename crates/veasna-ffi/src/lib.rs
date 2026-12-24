@@ -810,6 +810,8 @@ impl Messenger {
                 id: d.device_hex,
                 this_device: d.this,
                 since_ms: d.issued_ms,
+                kind: d.kind,
+                last_seen_ms: d.seen_ms,
             })
             .collect())
     }

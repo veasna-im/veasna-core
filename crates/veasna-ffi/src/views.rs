@@ -441,6 +441,10 @@ pub struct DeviceView {
     pub name: String,
     pub this_device: bool,
     pub since_ms: i64,
+    /// `android`, `ios` or `computer`; empty if not known yet.
+    pub kind: String,
+    /// When this device last heard from it; 0 if never.
+    pub last_seen_ms: i64,
 }
 
 /// What removing a device did.

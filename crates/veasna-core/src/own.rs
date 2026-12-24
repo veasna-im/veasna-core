@@ -26,6 +26,29 @@ pub struct OwnDevice {
     pub this: bool,
     /// When its certificate was made.
     pub issued_ms: i64,
+    /// `android`, `ios` or `computer`, from the app it said it runs (§6.2); empty if not known.
+    pub kind: String,
+    /// When this device last heard from it; 0 if never.
+    pub seen_ms: i64,
+}
+
+/// What this device remembers about another own device. Kept here only.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Seen {
+    app: String,
+    ms: i64,
+}
+
+/// "Last heard" is saved again only after this long, not for every message.
+const SEEN_STEP_MS: i64 = 10 * 60_000;
+
+fn kind_of(app: &str) -> &'static str {
+    match app {
+        a if a.contains("android") => "android",
+        a if a.contains("ios") => "ios",
+        a if a.contains("desktop") => "computer",
+        _ => "",
+    }
 }
 
 impl Core {
@@ -67,14 +90,40 @@ impl Core {
         let mut out: Vec<OwnDevice> = self
             .devices_of(&self.root(), now_ms)?
             .into_iter()
-            .map(|c| OwnDevice {
-                device_hex: hex::encode(c.device_sign_pub),
-                this: c.device_sign_pub == me,
-                issued_ms: c.issued_at_ms,
+            .map(|c| {
+                let seen = self.seen(&c.device_sign_pub);
+                OwnDevice {
+                    device_hex: hex::encode(c.device_sign_pub),
+                    this: c.device_sign_pub == me,
+                    issued_ms: c.issued_at_ms,
+                    kind: kind_of(&seen.app).to_string(),
+                    seen_ms: seen.ms,
+                }
             })
             .collect();
         out.sort_by_key(|d| (!d.this, d.issued_ms));
         Ok(out)
+    }
+
+    fn seen(&self, device: &PublicKey) -> Seen {
+        let raw = self.store.meta(&format!("own_seen:{}", hex::encode(device))).ok().flatten();
+        raw.and_then(|j| serde_json::from_slice(&j).ok()).unwrap_or_default()
+    }
+
+    /// Another own device was heard at `ms`, running `app` if it said so. For the device list only.
+    pub(crate) fn note_own_device(&self, cert: &DeviceCert, app: Option<&str>, ms: i64) -> Result<()> {
+        let device = &cert.device_sign_pub;
+        if cert.user_root_pub != self.root() || *device == self.cert().device_sign_pub {
+            return Ok(());
+        }
+        let old = self.seen(device);
+        let app: String = app.map_or_else(|| old.app.clone(), |a| a.chars().take(64).collect());
+        if app == old.app && ms - old.ms < SEEN_STEP_MS {
+            return Ok(());
+        }
+        let new = Seen { app, ms: ms.max(old.ms) };
+        let json = serde_json::to_vec(&new).map_err(|_| Error::Invalid("device note"))?;
+        self.store.set_meta(&format!("own_seen:{}", hex::encode(device)), &json)
     }
 
     /// Queues this device's certificate announcement: to the own relay mailbox when the last one

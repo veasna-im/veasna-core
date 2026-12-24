@@ -903,7 +903,7 @@ impl Node {
 
     async fn serve(&self, conn: &Connection, mut send: SendStream, mut recv: RecvStream) -> NetResult<()> {
         let remote: PublicKey = *conn.remote_id().as_bytes();
-        let Message::Hello { cert_hex, hint, relay_list, .. } = timed(read_msg(&mut recv)).await? else {
+        let Message::Hello { cert_hex, hint, relay_list, app, .. } = timed(read_msg(&mut recv)).await? else {
             return Err(NetError::Protocol("expected hello".into()));
         };
         self.take_relay_list(&relay_list);
@@ -930,6 +930,7 @@ impl Node {
             }
         };
         self.note_hint(&remote, hint.as_ref());
+        let _ = self.core().note_own_device(&cert, Some(&app), now);
         // A device that reached us can be reached the same way (PROTOCOL §6.4): mail for it goes
         // out even when we never heard its beacon and its card had no address. These are fresh, so
         // they replace what we knew (an app that restarted listens on a new port).
@@ -1250,7 +1251,7 @@ impl Node {
         }
         let result = timed(async {
             match read_msg(&mut recv).await? {
-                Message::HelloOk { cert_hex, hint, relay_list, .. } => {
+                Message::HelloOk { cert_hex, hint, relay_list, app, .. } => {
                     self.take_relay_list(&relay_list);
                     let c = DeviceCert::verify_hex(&cert_hex, now_ms(), &[])
                         .map_err(|e| NetError::Protocol(e.to_string()))?;
@@ -1261,6 +1262,7 @@ impl Node {
                         return Err(NetError::Protocol("device key mismatch".into()));
                     }
                     self.note_hint(device, hint.as_ref());
+                    let _ = self.core().note_own_device(&c, Some(&app), now_ms());
                 }
                 Message::Refused { reason } => return Err(NetError::Refused(reason)),
                 _ => return Err(NetError::Protocol("unexpected reply".into())),

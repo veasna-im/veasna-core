@@ -1055,6 +1055,7 @@ impl Core {
             return Err(veasna_proto::Error::Revoked.into());
         }
         self.heard(&sender, opened.hlc_ms, now_ms)?;
+        self.note_own_device(&opened.sender_cert, None, opened.hlc_ms.min(now_ms))?;
         let me = self.root();
         let body = Body::parse(&opened.body_json);
         // ML-DSA attestations prove themselves (§2.4.1): take them before the pins are checked,
