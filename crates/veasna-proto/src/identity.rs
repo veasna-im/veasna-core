@@ -200,6 +200,16 @@ impl DeviceCert {
         Ok(c)
     }
 
+    /// Whether this certificate takes the place of `other` for the same device (PROTOCOL §2.2):
+    /// the higher `seq`, then the later `issued_at_ms`, then the greater bytes. Every device
+    /// picks the same one, whatever order they arrive in.
+    pub fn replaces(&self, other: &Self) -> bool {
+        self.user_root_pub == other.user_root_pub
+            && self.device_sign_pub == other.device_sign_pub
+            && (self.seq, self.issued_at_ms, self.to_bytes())
+                > (other.seq, other.issued_at_ms, other.to_bytes())
+    }
+
     /// The full check of PROTOCOL §2.2: length, magic, signature, expiry, then revocations.
     /// `revocations` are already-verified revocations known for this root.
     pub fn verify(b: &[u8], now_ms: i64, revocations: &[Revocation]) -> Result<Self> {

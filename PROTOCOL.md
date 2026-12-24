@@ -85,7 +85,9 @@ offset  size  field
 
 A verifier MUST check, in order: the length is 200, the magic and the signature. It then checks
 that `now ≤ expires_at_ms`, where `expires_at_ms` = 0 means "never expires". Last, it checks
-that no revocation for the same root and device exists (§2.3). *Note:* `issued_at_ms` is not
+that no revocation for the same root and device exists (§2.3). A device keeps one certificate per
+device: of two with the same `seq`, the later `issued_at_ms` wins, then the greater bytes, so all
+devices end with the same one. *Note:* `issued_at_ms` is not
 checked against the clock, so a device with a slow clock still accepts new certificates. Vector: `device_certificate`.
 
 ### 2.3 Device revocation (160 bytes)
@@ -228,8 +230,12 @@ saw on a valid list); a list without them is otherwise accepted.
 signs **every** envelope it seals (1:1, notes and group messages) from its first start; receivers
 that have not pinned its key ignore the extra field. It attests its other own devices as above
 (v1 for a device that sent no claim, or passes on that device's own v2) and sends no claim. It
-receives by the rules above, with one difference: it never holds envelopes from its **own**
-devices, because their certificates carry its own root's signature. Relay lists: Lite pins the
+receives by the rules above, with two differences. It never holds envelopes from its **own**
+devices, because their certificates carry its own root's signature. And for one device it keeps
+the record with the newer certificate (§2.2), then a v2 over a v1, and only then the newer
+`issued_at_ms`; a record for a newer certificate of an own device also teaches it that
+certificate. Otherwise two own devices that know different certificates, or whose clocks differ,
+would keep replacing each other's records and send them again every round. Relay lists: Lite pins the
 operator's ML-DSA key from the first valid list that carries one, and from then on refuses lists
 without a valid `pq_sig` under that key. Vector: `mldsa` (the records are in
 `test-vectors/mldsa_records.json`).
@@ -2771,6 +2777,7 @@ HLC (§4.1) keeps a device's own envelopes in order even when its clock steps ba
 
 | Date | Change |
 |---|---|
+| 2026-12-24 | §2.2: which of two certificates for one device counts when their `seq` is equal. §2.4.1: which attestation Lite keeps for a device (newer certificate, then v2 over v1, then the date), so own devices settle and don't send records again every round. No wire change. |
 | 2026-12-21 | §2.6: badge bit 5 Early Bird (nokor-im/nokor, owner request), display only: it doesn't count as a badge for endorsing, points, `@@name` keeping; relays give it the badge mailbox limits. No new field. |
 | 2026-12-21 | §4.8.7 admins and the owner (nokor-im/nokor #323, owner decisions 2026-12-21; replaces the same day's any-admin demote and takeover): one owner per managed group (`owner_hex`, else the earliest admin by `order_hex`); only the owner removes admins or takes them out; admins and the owner remove other members, make admins, rename; admins step down; the owner hands ownership to another admin; the owner leaving passes it to the successor, the last admin leaving to the earliest member. §4.8.7.1: an owner gone 30 days is replaced by the successor with signed votes from 2/3 of the other members, asked and voted by the apps themselves (`group_succession_ask`, `group_succession_vote`, `votes`); the replaced owner can claim the group back within 6 months, during which the new owner can't hand ownership on (`prev_owner_hex`, `succeeded_ms`). `displaced_hex` and take over / take back are gone. §4.8.7.2 unchanged in spirit (now over members, order, admins, owner and title). Optional fields only; no version bump. |
 | 2026-12-21 | §4.8.7 admins v2 (nokor-im/nokor #323): any admin may demote another admin or step down as long as one admin is left; an admin may take another admin out of the group; a member may take over a managed group (the app waits 30 days of silence from every admin), and the displaced admins stay in charge until they take it back; every pair of events for one epoch is settled the same way everywhere (a change beats a plain rekey, then the lower sender root), judged against the state before the epoch, and the loser's device heals with one plain rekey (§4.8.7.2, generalising the claim tie); healing after a refusal only for an epoch above the one held, at most 3 healing rekeys per group in 24 h. §4.8.2 step 6 for the same epoch. §4.8.2 optional `displaced_hex`, read only by a device joining. §4.8.10 cap `group_admin_v2` and the gate for the new tools (admins count as supporting; members silent for 30 days are left out). One optional field, ignored by older apps; no version bump. Vector `groups_admins` (new `judge` cases and format). |

@@ -479,14 +479,28 @@ impl Core {
         Ok(rows.filter_map(|r| r.ok()).filter_map(|raw| Revocation::verify(&raw).ok()).collect())
     }
 
-    /// Keeps a verified certificate; a higher `seq` for the same device replaces a lower one.
-    fn store_cert(&self, c: &DeviceCert) -> Result<()> {
-        self.store.db.execute(
+    /// Keeps a verified certificate, unless we hold one for that device which it doesn't replace
+    /// (§2.2). True when it was kept.
+    fn store_cert(&self, c: &DeviceCert) -> Result<bool> {
+        let held: Option<Vec<u8>> = self
+            .store
+            .db
+            .query_row(
+                "SELECT cert FROM devices WHERE device_sign = ?1",
+                params![&c.device_sign_pub[..]],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if held.and_then(|raw| DeviceCert::parse(&raw).ok()).is_some_and(|h| !c.replaces(&h)) {
+            return Ok(false);
+        }
+        // Updated in place: the row's number says whether the device came before a pin (§2.4.1).
+        let n = self.store.db.execute(
             "INSERT INTO devices (device_sign, root, cert, seq) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(device_sign) DO UPDATE SET cert = ?3, seq = ?4 WHERE ?4 > devices.seq AND devices.root = ?2",
+             ON CONFLICT(device_sign) DO UPDATE SET cert = ?3, seq = ?4 WHERE devices.root = ?2",
             params![&c.device_sign_pub[..], &c.user_root_pub[..], &c.to_bytes()[..], c.seq as i64],
         )?;
-        Ok(())
+        Ok(n > 0)
     }
 
     /// Verifies certificates sent by `root` (in a card, request or hello) and keeps the valid ones.

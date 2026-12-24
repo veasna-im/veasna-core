@@ -43,9 +43,7 @@ impl Core {
                 if cert.user_root_pub != root {
                     return Err(Error::Invalid("announcement root"));
                 }
-                let before = self.known_device(&cert.device_sign_pub, now_ms)?;
-                self.store_cert(&cert)?;
-                before.is_none_or(|b| b.seq < cert.seq)
+                self.store_cert(&cert)?
             }
             Kind::Revocation => {
                 let rev = Revocation::verify(&record)?;
