@@ -158,7 +158,7 @@ impl Core {
                 params![env.id, &me[..], issued, env.to_json()],
             )?;
             // Due again: a relay that still holds it answers `duplicate`, one that dropped it by
-            // age takes it.
+            // age takes it (§9.5: a week later if it was fetched).
             tx.execute(
                 "INSERT INTO own_mail (env_id) VALUES (?1) ON CONFLICT(env_id) DO UPDATE SET put_ms = 0",
                 params![env.id],

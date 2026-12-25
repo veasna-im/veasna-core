@@ -921,8 +921,9 @@ clear**, in an envelope with no recipients:
 **When a device announces itself:**
 - to its own relay mailbox (§9.2) at start and every 6 hours. Fetching devices do **not**
   acknowledge announcements, so they stay for every device, and the relay drops them by age. A
-  relay that still holds the announcement answers `duplicate`; after it dropped it, the next one
-  is stored again.
+  relay that still holds the announcement answers `duplicate`. After it dropped one that was
+  fetched, it goes on answering `duplicate` for 7 days (§9.5), then stores the next one again. In
+  those days a new device learns this one from any other envelope it signed.
 - once to each approved contact, directly, so contacts can write to a device they have never seen.
 
 A device also learns another device of its own account from any envelope that device signed.
