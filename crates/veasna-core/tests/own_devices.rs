@@ -109,6 +109,34 @@ fn a_restored_device_gets_contacts_and_can_write_to_them() {
 }
 
 #[test]
+fn a_device_announces_the_same_envelope_every_time() {
+    const EVERY: i64 = 6 * 3_600_000;
+    let mut a1 = Core::create(store(), "Alice", T0).expect("a1");
+    let mut a2 = Core::restore(store(), &a1.phrase(), "Alice", T0 + 100).expect("a2");
+    let mut ids = std::collections::BTreeSet::new();
+    let mut learned = 0;
+    for round in 1..=5 {
+        let now = T0 + 100 + round * (EVERY + 1);
+        assert!(a2.announce_self(now).expect("announce"), "still left in the mailbox every 6 hours");
+        let mail = a2.own_mail_due().expect("mail");
+        assert_eq!(mail.len(), 1, "round {round}");
+        assert_eq!(mail[0].hlc_ms, a2.cert().issued_at_ms);
+        ids.insert(mail[0].id.clone());
+        learned += carry(&mut a2, &mut a1, now).len();
+        assert!(a2.own_mail_due().expect("mail").is_empty(), "left once per round");
+        assert!(a2.is_own_mail(&mail[0].id).expect("own"), "never acknowledged by this device");
+    }
+    assert_eq!(ids.len(), 1, "one envelope for one certificate");
+    assert_eq!(learned, 1, "the other device learns it once");
+
+    // A device linked later, with an empty store, still learns it from that envelope.
+    let mut a3 = Core::restore(store(), &a1.phrase(), "Alice", T0 + 200).expect("a3");
+    a2.announce_self(T0 + 100 + 6 * (EVERY + 1)).expect("announce");
+    let ev = carry(&mut a2, &mut a3, T0 + 100 + 6 * (EVERY + 1));
+    assert!(matches!(&ev[..], [Event::DevicesChanged { .. }]), "{ev:?}");
+}
+
+#[test]
 fn snapshots_from_strangers_and_the_future_are_ignored() {
     let mut a1 = Core::create(store(), "Alice", T0).expect("a1");
     let mut bob = Core::create(store(), "Bob", T0).expect("bob");

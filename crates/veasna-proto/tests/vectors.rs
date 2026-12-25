@@ -1118,7 +1118,7 @@ fn groups_admins() {
         let e = &c["event"];
         let members = keys(&e["members"]);
         let admins = (!e["admins"].is_null()).then(|| keys(&e["admins"]));
-        let order = e.get("order").map(&keys);
+        let order = e.get("order").map(keys);
         let votes = e.get("votes").map(|x| Votes {
             owner: key(&x["owner"]),
             successor: key(&x["successor"]),
@@ -1135,7 +1135,7 @@ fn groups_admins() {
                 order: order.as_deref(),
                 title: e["title"].as_str().expect("title"),
                 admins: admins.as_deref(),
-                owner: e.get("owner").map(&key),
+                owner: e.get("owner").map(key),
                 succession: None,
                 votes: votes.as_ref(),
             },

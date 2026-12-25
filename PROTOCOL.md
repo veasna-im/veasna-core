@@ -908,6 +908,11 @@ clear**, in an envelope with no recipients:
 - `conv_uid` is the hex of the account's **root key**, not a conversation id.
 - `recipients` and `payload_nonce` are left out. The id (§4.1) is computed with an empty
   `payload_nonce`.
+- For a `cert`, the sender sets `hlc_ms` to the certificate's own `issued_at_ms` (1 if that is 0),
+  not to the time of sending. The same certificate for the same mailbox is then always the same
+  envelope, with the same id, and whoever holds it already stores nothing new. `hlc_ms` isn't
+  signed, so a receiver never decides anything by it. *Note:* before 2026-12-25 Lite used the time
+  of sending, so older apps make a new envelope each time.
 - A receiver checks the id, then verifies the record (§2.2 or §2.3) and checks that its root is
   `conv_uid`. It keeps records of its own account and of its contacts, and ignores the rest.
 - A receiver keeps a revocation of the receiving device itself too, once its signature checks out
@@ -915,7 +920,10 @@ clear**, in an envelope with no recipients:
 
 **When a device announces itself:**
 - to its own relay mailbox (§9.2) at start and every 6 hours. Fetching devices do **not**
-  acknowledge announcements, so they stay for every device, and the relay drops them by age.
+  acknowledge announcements, so they stay for every device, and the relay drops them by age. A
+  relay that still holds the announcement answers `duplicate`. After it dropped one that was
+  fetched, it goes on answering `duplicate` for 7 days (§9.5), then stores the next one again. In
+  those days a new device learns this one from any other envelope it signed.
 - once to each approved contact, directly, so contacts can write to a device they have never seen.
 
 A device also learns another device of its own account from any envelope that device signed.
@@ -2812,6 +2820,7 @@ HLC (§4.1) keeps a device's own envelopes in order even when its clock steps ba
 
 | Date | Change |
 |---|---|
+| 2026-12-25 | §4.7: a device announces a certificate with `hlc_ms` = the certificate's `issued_at_ms`, so it is the same envelope every time. Nothing changes for receivers. |
 | 2026-12-24 | §4.7.1 Removing a device (new): who sends the revocation, once; the removed device stops when it hears of it. §4.7: a revocation of the receiving device is no longer ignored. No format change. |
 | 2026-12-24 | §2.2: which of two certificates for one device counts when their `seq` is equal. §2.4.1: which attestation Lite keeps for a device (newer certificate, then v2 over v1, then the date), so own devices settle and don't send records again every round. No wire change. |
 | 2026-12-21 | §2.6: badge bit 5 Early Bird (nokor-im/nokor, owner request), display only: it doesn't count as a badge for endorsing, points, `@@name` keeping; relays give it the badge mailbox limits. No new field. |

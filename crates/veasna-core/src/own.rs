@@ -2,7 +2,8 @@
 //!
 //! Every device of an account holds the root seed, so all of them can open what is sealed to the
 //! account-sync key. A device makes itself known with a plaintext certificate announcement: in
-//! its own relay mailbox every 6 hours, and once to each approved contact.
+//! its own relay mailbox every 6 hours, and once to each approved contact. The announcement is
+//! dated with the certificate's issue time, so it is the same envelope each time.
 
 use crate::{Core, Error, Event, Result, key32};
 use rusqlite::{OptionalExtension, params};
@@ -147,14 +148,21 @@ impl Core {
         }
         let hlc = self.next_hlc(now_ms)?;
         let cert = self.cert().to_bytes();
+        // §4.7: always the same envelope for this certificate, so nobody stores it twice.
+        let issued = self.cert().issued_at_ms.max(1);
         let tx = self.store.db.unchecked_transaction()?;
         if own_due {
-            let env = Envelope::announce(Kind::Cert, &cert, &me, &mailbox_tag(&me), hlc)?;
+            let env = Envelope::announce(Kind::Cert, &cert, &me, &mailbox_tag(&me), issued)?;
             tx.execute(
                 "INSERT OR IGNORE INTO envelopes (env_id, conv, hlc_ms, json) VALUES (?1, ?2, ?3, ?4)",
-                params![env.id, &me[..], hlc, env.to_json()],
+                params![env.id, &me[..], issued, env.to_json()],
             )?;
-            tx.execute("INSERT OR IGNORE INTO own_mail (env_id) VALUES (?1)", params![env.id])?;
+            // Due again: a relay that still holds it answers `duplicate`, one that dropped it by
+            // age takes it (§9.5: a week later if it was fetched).
+            tx.execute(
+                "INSERT INTO own_mail (env_id) VALUES (?1) ON CONFLICT(env_id) DO UPDATE SET put_ms = 0",
+                params![env.id],
+            )?;
             tx.execute(
                 "INSERT OR REPLACE INTO meta (k, v) VALUES (?1, ?2)",
                 params![META_ANNOUNCED, &now_ms.to_be_bytes()[..]],
@@ -162,10 +170,10 @@ impl Core {
         }
         let mut told = told;
         for root in &untold {
-            let env = Envelope::announce(Kind::Cert, &cert, &me, &mailbox_tag(root), hlc)?;
+            let env = Envelope::announce(Kind::Cert, &cert, &me, &mailbox_tag(root), issued)?;
             tx.execute(
                 "INSERT OR IGNORE INTO envelopes (env_id, conv, hlc_ms, json) VALUES (?1, ?2, ?3, ?4)",
-                params![env.id, &me[..], hlc, env.to_json()],
+                params![env.id, &me[..], issued, env.to_json()],
             )?;
             for d in self.devices_of(root, now_ms)? {
                 tx.execute(
