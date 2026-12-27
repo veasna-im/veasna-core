@@ -203,6 +203,7 @@ impl Core {
         if name.len() > veasna_proto::card::MAX_NAME {
             return Err(Error::Invalid("name is longer than 64 bytes"));
         }
+        crate::check_own_name(name, Some(&self.name))?;
         let old = self.own_profile()?;
         let avatar = match avatar {
             AvatarChange::Keep => old.avatar,

@@ -50,6 +50,7 @@ pub fn plain(e: veasna_core::Error) -> VeasnaError {
     fail(match e {
         E::NotAContact => "You can write to this person once they accept your request.".into(),
         E::Blocked => "You blocked this person.".into(),
+        E::EmojiInName => "Names can't contain emoji.".into(),
         E::Invalid(what) if what.contains("empty") => "Write something first.".into(),
         E::Invalid(what) if what.contains("not blocked") => "They aren't blocked.".into(),
         E::Invalid(what) if what.contains("name") => "Use a shorter name.".into(),
@@ -490,6 +491,8 @@ impl Messenger {
     /// Creates an account locked with `key`. Returns its 24 words, for the backup screen only.
     pub async fn create_account(self: Arc<Self>, key: Vec<u8>, name: String) -> Res<Vec<String>> {
         let name = check_name(&name)?;
+        // Before the database file exists, so a refused name leaves nothing behind.
+        veasna_core::check_own_name(&name, None).map_err(plain)?;
         let core = Core::create(self.new_store(&key)?, &name, now()).map_err(plain)?;
         let words = core.phrase().split(' ').map(str::to_string).collect();
         let mut s = Settings::load(&self.data);
@@ -502,6 +505,8 @@ impl Messenger {
     /// Restores an account from its 24 words.
     pub async fn restore_account(self: Arc<Self>, key: Vec<u8>, name: String, phrase: String) -> Res<()> {
         let name = check_name(&name)?;
+        // Before the database file exists, so a refused name leaves nothing behind.
+        veasna_core::check_own_name(&name, None).map_err(plain)?;
         let phrase =
             Zeroizing::new(phrase.split_whitespace().map(|w| w.to_lowercase()).collect::<Vec<_>>().join(" "));
         if phrase.split(' ').count() != 24 {
@@ -1642,6 +1647,9 @@ mod tests {
             String::new(),
         );
         assert!(!m.status().await.account);
+        let refused = m.clone().create_account(vec![5; 32], "Dara 😀".into()).await;
+        assert_eq!(refused.expect_err("emoji").to_string(), "Names can't contain emoji.");
+        assert!(!m.status().await.account, "a refused name leaves no account behind");
         let words = m.clone().create_account(vec![5; 32], "Dara".into()).await.expect("create");
         assert_eq!(words.len(), 24);
         let s = m.status().await;

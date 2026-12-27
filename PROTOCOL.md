@@ -877,7 +877,7 @@ field, **alone** in a note (`p2p_only: true`):
 
 | Field | Rule |
 |---|---|
-| `display_name` | ≤ 64 characters |
+| `display_name` | ≤ 64 characters. An app refuses emoji in a name its own user newly chooses. A receiver MUST NOT refuse a profile or a card because its name has emoji: older names stay valid. |
 | `avatar` | A blob (§5). Absent means no picture, which removes a previous one. `mime_type` is `image/jpeg`, `image/png` or `image/webp`. The blob is ≤ 512 KB. |
 | `updated_ms` | i64. A newer profile replaces an older one. Reject a profile dated more than 10 minutes ahead (§12). |
 | `username` | **Reserved.** Its form is `@@name`, with `a-z0-9_`, 3–32 characters. Nothing assigns it yet, and senders MUST omit it while it's empty. |
@@ -2820,6 +2820,7 @@ HLC (§4.1) keeps a device's own envelopes in order even when its clock steps ba
 
 | Date | Change |
 |---|---|
+| 2026-12-27 | §4.6 apps refuse emoji in a name their own user newly chooses; receivers go on accepting names that have them. No format change. |
 | 2026-12-25 | §4.7: a device announces a certificate with `hlc_ms` = the certificate's `issued_at_ms`, so it is the same envelope every time. Nothing changes for receivers. |
 | 2026-12-24 | §4.7.1 Removing a device (new): who sends the revocation, once; the removed device stops when it hears of it. §4.7: a revocation of the receiving device is no longer ignored. No format change. |
 | 2026-12-24 | §2.2: which of two certificates for one device counts when their `seq` is equal. §2.4.1: which attestation Lite keeps for a device (newer certificate, then v2 over v1, then the date), so own devices settle and don't send records again every round. No wire change. |
