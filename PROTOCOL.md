@@ -130,7 +130,8 @@ asking the person. Nothing here is new on the wire.
 ```
 
 A revocation is **sticky**: it never expires, and it beats every certificate for that device,
-whatever their dates. Vector: `device_revocation`.
+whatever their dates. The one exception is chat history from an own device (§7.2), where messages
+signed before `revoked_at_ms` stay good. Vector: `device_revocation`.
 
 ### 2.4 Post-quantum keys
 
@@ -2185,7 +2186,24 @@ fetch_blobs {blobs: [{sha256_hex, file_key_hex, file_name}] ≤ 32}  →
 - **Rewrap:** the answering device can open each envelope it sends, so it adds a wrap of the
   **same** CEK for the other device to `recipients`. The id, ciphertext and signature stay
   unchanged. The receiver opens and verifies the envelope exactly as if it had been a recipient
-  from the start.
+  from the start, except for the sender's certificate:
+- **Old certificates.** In `sync_reply` and `sync_wanted` the receiver judges the sender's device by
+  the time the message was signed, not by today. It accepts a certificate that was still valid at
+  the envelope's `hlc_ms` (or now, if that is earlier), and a device removed later (§2.3) when
+  `hlc_ms` is before `revoked_at_ms`. Anything signed after that is refused. This holds only
+  for the 1:1 chats of this section, and only from an own device that isn't removed. Everything
+  that comes another way MUST be checked against the clock and every revocation, whatever its date:
+  a sender chooses `hlc_ms`, so the date alone proves nothing. Here it is good enough because the own
+  device took the message when it was new, with those strict checks. Someone with the key of an
+  expired or removed device can't bring in a backdated message: a device refuses it live once the
+  certificate has ended or it has heard of the removal, and only what it took then is history.
+  An attestation (§2.4.1) in the history counts the same way.
+- **Notes from such a device.** Of its notes, contact requests and answers, group invitations and
+  replies, `device_caps` and `pq_key` have no effect: they speak for a device that no longer does.
+- **Refused envelopes.** A receiver remembers which envelopes it refused for good, or holds for an
+  attestation, and which device sent them. It lists them in `ids` when it dials that device and
+  leaves them out of `want`, so they don't travel every round. (Lite before 2026-12-27 refuses old
+  certificates here too, and is sent those envelopes again each round.)
 - **Blobs:** the answering device rebuilds them from its decrypted copy (§5).
 - **Which chats:** the DM conversations of approved contacts, by local chat id (§2.5), with every
   envelope kept for them (messages, edits, deletes, reactions and notes).
@@ -2850,6 +2868,7 @@ HLC (§4.1) keeps a device's own envelopes in order even when its clock steps ba
 
 | Date | Change |
 |---|---|
+| 2026-12-27 | §7.2: history from an own device is judged by the time it was signed, so messages stay good after their certificate ends or their device is removed; refused envelopes are remembered. §2.3 points there. No format change. |
 | 2026-12-27 | §2.2.1 Renewing a certificate (new): when a device renews its own, who hears of it and how often. No format change. |
 | 2026-12-27 | §4.6 apps refuse emoji in a name their own user newly chooses; receivers go on accepting names that have them. No format change. |
 | 2026-12-25 | §4.7: a device announces a certificate with `hlc_ms` = the certificate's `issued_at_ms`, so it is the same envelope every time. Nothing changes for receivers. |

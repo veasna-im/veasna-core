@@ -1,15 +1,33 @@
 //! History between own devices (PROTOCOL §7.2): each side offers the envelope ids it holds per
 //! chat, and gets what it lacks, rewrapped for it.
 
-use crate::{Core, Event, Result, key32};
-use rusqlite::params;
+use crate::{Core, Error, Event, Result, key32};
+use rusqlite::{OptionalExtension, params};
 use veasna_proto::body::Body;
-use veasna_proto::envelope::Envelope;
+use veasna_proto::envelope::{Envelope, Kind, Opened};
 use veasna_proto::frames::{BlobWant, MAX_FETCH_BLOBS, SyncChat};
-use veasna_proto::identity::{DeviceCert, dm_conv_uid, local_dm_chat_id};
+use veasna_proto::identity::{DeviceCert, PublicKey, dm_conv_uid, local_dm_chat_id};
 
 /// What one answer carries at most, in serialized envelope bytes. The rest comes next round.
 const MAX_REPLY_BYTES: usize = 12 * 1024 * 1024;
+
+/// From a device whose certificate has ended or that was removed since, take what tells about the
+/// past. What speaks for the device today (it asks, answers, invites, or names its keys and
+/// abilities) is left out.
+pub(crate) fn keep_past_only(body: &mut Body) {
+    body.contact_request = None;
+    body.contact_accept = None;
+    body.group_invite = None;
+    body.group_invite_reply = None;
+    body.device_caps = None;
+    body.pq_key = None;
+}
+
+/// Whether an envelope refused with `e` would be refused every time it came.
+fn for_good(e: &Error) -> bool {
+    use veasna_proto::Error as P;
+    matches!(e, Error::Protocol(P::Expired | P::Revoked | P::BadSignature | P::Malformed(_)))
+}
 
 impl Core {
     /// The conversations history sync covers: every approved contact's, by local chat id.
@@ -36,6 +54,99 @@ impl Core {
         Ok(rows.filter_map(|r| r.ok()).collect())
     }
 
+    /// Checks an opened envelope's sender against removals. Live, a removed device is refused
+    /// whatever the date. In history (§7.2) it is refused from its removal on. True when the
+    /// sender could no longer write today: its certificate has ended or it was removed.
+    pub(crate) fn lapsed(&self, opened: &Opened, now_ms: i64, history: bool) -> Result<bool> {
+        let cert = &opened.sender_cert;
+        let removed_ms = self
+            .revocations(&cert.user_root_pub)?
+            .iter()
+            .filter(|r| r.revokes(cert))
+            .map(|r| r.revoked_at_ms)
+            .min();
+        if removed_ms.is_some_and(|at| !history || opened.hlc_ms >= at) {
+            return Err(veasna_proto::Error::Revoked.into());
+        }
+        let ended = cert.expires_at_ms != 0 && now_ms > cert.expires_at_ms;
+        // Only chats with contacts are history. Notes between own devices and group keys never are.
+        let me = self.root();
+        let chat = opened.kind != Kind::GroupEvent && opened.conv_uid != dm_conv_uid(&me, &me);
+        if removed_ms.is_some() && !chat {
+            return Err(veasna_proto::Error::Revoked.into());
+        }
+        if ended && !chat {
+            return Err(veasna_proto::Error::Expired.into());
+        }
+        Ok(ended || removed_ms.is_some())
+    }
+
+    /// The offer for `device`: what we hold, and what it gave us that we don't take, so it
+    /// doesn't send that again.
+    pub fn sync_offer_to(&self, device: &PublicKey, since_ms: i64) -> Result<Vec<SyncChat>> {
+        let mut out = self.sync_offer(since_ms)?;
+        for (c, (_, conv)) in out.iter_mut().zip(self.sync_chats()?) {
+            let mut st = self.store.db.prepare(
+                "SELECT env_id, hlc_ms FROM history_skip s WHERE device = ?1 AND conv = ?2 AND hlc_ms >= ?3
+                 AND (held = 0 OR EXISTS (SELECT 1 FROM pq_held h WHERE h.env_id = s.env_id))
+                 AND NOT EXISTS (SELECT 1 FROM envelopes e WHERE e.env_id = s.env_id)",
+            )?;
+            let rows = st.query_map(params![&device[..], &conv[..], since_ms], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })?;
+            for r in rows {
+                let (id, hlc) = r?;
+                c.ids.push(id);
+                c.hlcs.push(hlc);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Whether we were given this envelope before and don't take it (now, or ever).
+    fn skipped(&self, env_id: &str) -> Result<bool> {
+        Ok(self
+            .store
+            .db
+            .query_row(
+                "SELECT 1 FROM history_skip s WHERE env_id = ?1
+                 AND (held = 0 OR EXISTS (SELECT 1 FROM pq_held h WHERE h.env_id = s.env_id))",
+                params![env_id],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// Whether an envelope held for its sender's attestation came as history.
+    pub(crate) fn held_from_history(&self, env_id: &str) -> Result<bool> {
+        Ok(self
+            .store
+            .db
+            .query_row("SELECT 1 FROM history_skip WHERE env_id = ?1", params![env_id], |_| Ok(()))
+            .optional()?
+            .is_some())
+    }
+
+    fn skip(&self, env: &Envelope, from: &PublicKey, held: bool) -> Result<()> {
+        let conv = hex::decode(&env.conv_uid).unwrap_or_default();
+        self.store.db.execute(
+            "INSERT INTO history_skip (env_id, device, conv, hlc_ms, held) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(env_id, device) DO UPDATE SET held = ?5",
+            params![env.id, &from[..], conv, env.hlc_ms, held],
+        )?;
+        Ok(())
+    }
+
+    fn is_held(&self, env_id: &str) -> Result<bool> {
+        Ok(self
+            .store
+            .db
+            .query_row("SELECT 1 FROM pq_held WHERE env_id = ?1", params![env_id], |_| Ok(()))
+            .optional()?
+            .is_some())
+    }
+
     /// The offer this device opens a history sync with.
     pub fn sync_offer(&self, since_ms: i64) -> Result<Vec<SyncChat>> {
         let mut out = Vec::new();
@@ -52,11 +163,11 @@ impl Core {
 
     /// One stored envelope, rewrapped so `to` (another device of ours) can open it.
     fn envelope_for(&self, env_id: &str, to: &DeviceCert) -> Result<Option<Envelope>> {
-        let json: Option<String> = rusqlite::OptionalExtension::optional(self.store.db.query_row(
-            "SELECT json FROM envelopes WHERE env_id = ?1",
-            params![env_id],
-            |r| r.get(0),
-        ))?;
+        let json: Option<String> = self
+            .store
+            .db
+            .query_row("SELECT json FROM envelopes WHERE env_id = ?1", params![env_id], |r| r.get(0))
+            .optional()?;
         let Some(json) = json else { return Ok(None) };
         let mut env = Envelope::from_json(&json)?;
         if env.recipients.is_empty() {
@@ -99,7 +210,11 @@ impl Core {
                     }
                 }
             }
-            want.extend(theirs.iter().filter(|id| !mine.contains(**id)).map(|id| id.to_string()));
+            for id in theirs.iter().filter(|id| !mine.contains(**id)) {
+                if !self.skipped(id)? {
+                    want.push(id.to_string());
+                }
+            }
         }
         Ok((give, want))
     }
@@ -123,21 +238,44 @@ impl Core {
         Ok(out)
     }
 
-    /// Takes history from another own device. Returns how many were new, and their events.
-    pub fn take_history(&mut self, envelopes: &[Envelope], now_ms: i64) -> (u32, Vec<Event>) {
+    /// Takes history from another own device (§7.2). Returns how many were new, and their events.
+    ///
+    /// That device took each of them when it was new, with the checks for live mail. So a message
+    /// stays good after its sender's certificate ends or its device is removed, if it was signed
+    /// before that. Anything that comes another way goes through [`Core::receive`].
+    pub fn take_history(
+        &mut self,
+        envelopes: &[Envelope],
+        from: &DeviceCert,
+        now_ms: i64,
+    ) -> (u32, Vec<Event>) {
+        if from.user_root_pub != self.root()
+            || !self.admits(from).unwrap_or(false)
+            || self.removed().unwrap_or(true)
+        {
+            return (0, Vec::new());
+        }
         let mut sorted: Vec<&Envelope> = envelopes.iter().collect();
         // Messages before the edits, deletes and reactions that point at them.
         sorted.sort_by_key(|e| e.hlc_ms);
         let mut n = 0;
         let mut events = Vec::new();
         for e in sorted {
-            match self.receive(e, now_ms) {
+            match self.take(e, now_ms, true) {
                 Ok(Event::Duplicate) => {}
+                Ok(Event::Ignored) if self.is_held(&e.id).unwrap_or(false) => {
+                    let _ = self.skip(e, &from.device_sign_pub, true);
+                }
                 Ok(ev) => {
                     n += 1;
                     events.push(ev);
                 }
-                Err(err) => tracing::debug!("history {}: {err}", e.id),
+                Err(err) => {
+                    tracing::debug!("history {}: {err}", e.id);
+                    if for_good(&err) {
+                        let _ = self.skip(e, &from.device_sign_pub, false);
+                    }
+                }
             }
         }
         (n, events)

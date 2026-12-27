@@ -61,22 +61,24 @@ impl Core {
 
     /// Keeps a verified attestation sent by `sender`'s account: the first root key pins, a v2
     /// record pins the device's key (first one wins), and the record is kept if it `outranks` ours.
-    /// Envelopes held for that device are let through. True when it was kept.
+    /// Envelopes held for that device are let through. True when it was kept. `clock_ms` is the
+    /// time its certificate must be valid at: now, or when it was signed for history (§7.2).
     pub(crate) fn take_pq_cert(
         &mut self,
         sender: &DeviceCert,
         hex_record: &str,
+        clock_ms: i64,
         now_ms: i64,
     ) -> Result<bool> {
         let raw = hex::decode(hex_record)
             .map_err(|_| Error::Protocol(veasna_proto::Error::Malformed("pq_cert")))?;
-        let Ok(rec) = PqCert::verify(&raw, now_ms) else { return Ok(false) };
+        let Ok(rec) = PqCert::verify(&raw, clock_ms) else { return Ok(false) };
         if rec.cert.user_root_pub != sender.user_root_pub
             || !self.pin_root(&sender.user_root_pub, &rec.root_mldsa_pub)?
         {
             return Ok(false);
         }
-        let held = self.stored_pq_cert(&rec.cert.device_sign_pub, now_ms)?;
+        let held = self.stored_pq_cert(&rec.cert.device_sign_pub, clock_ms)?;
         if held.is_none_or(|h| outranks(&rec, &h)) {
             self.keep_pq_cert(&rec)?;
         }
@@ -89,7 +91,8 @@ impl Core {
     fn release_held(&mut self, dev: &PublicKey, now_ms: i64) -> Result<()> {
         for json in self.take_held(dev)? {
             if let Ok(env) = Envelope::from_json(&json) {
-                let _ = self.receive(&env, now_ms);
+                let history = self.held_from_history(&env.id)?;
+                let _ = self.take(&env, now_ms, history);
             }
         }
         Ok(())
@@ -147,7 +150,13 @@ impl Core {
     /// Checks an opened envelope against the pins (§2.4.1). `Ok(true)`: go on. `Ok(false)`: it
     /// was held until its device's attestation arrives. Refused (an error) when a pinned
     /// device's envelope lacks a valid `sender_pq_sig`.
-    pub(crate) fn pq_gate(&mut self, env: &Envelope, opened: &Opened, now_ms: i64) -> Result<bool> {
+    pub(crate) fn pq_gate(
+        &mut self,
+        env: &Envelope,
+        opened: &Opened,
+        now_ms: i64,
+        history: bool,
+    ) -> Result<bool> {
         let dev = opened.sender_cert.device_sign_pub;
         if dev == self.dev.sign_public() {
             return Ok(true);
@@ -189,7 +198,8 @@ impl Core {
         }
         // A device first seen after the account's pin, without an attestation yet.
         let held: i64 = self.store.db.query_row("SELECT count(*) FROM pq_held", [], |r| r.get(0))?;
-        if held < MAX_HELD {
+        // The limit is against strangers' floods; history is what an own device already took.
+        if history || held < MAX_HELD {
             self.store.db.execute(
                 "INSERT OR IGNORE INTO pq_held (env_id, device_sign, json, stored_ms) VALUES (?1, ?2, ?3, ?4)",
                 params![env.id, &dev[..], env.to_json(), now_ms],
@@ -330,9 +340,15 @@ impl Core {
     }
 
     /// Takes the ML-DSA records found in a note. True when the note was one.
-    pub(crate) fn take_pq_records(&mut self, sender: &DeviceCert, body: &Body, now_ms: i64) -> Result<bool> {
+    pub(crate) fn take_pq_records(
+        &mut self,
+        sender: &DeviceCert,
+        body: &Body,
+        clock_ms: i64,
+        now_ms: i64,
+    ) -> Result<bool> {
         if let Some(rec) = &body.pq_cert {
-            self.take_pq_cert(sender, rec, now_ms)?;
+            self.take_pq_cert(sender, rec, clock_ms, now_ms)?;
             return Ok(true);
         }
         if let Some(c) = &body.pq_device_claim {
@@ -484,7 +500,7 @@ mod tests {
         for r in 1..10 {
             let now = T0 + MINUTE + r * ROUND;
             let old = PqCert::make(&two.root, third.cert(), None, now).expect("old");
-            one.take_pq_cert(two.cert(), &hex::encode(&old.raw), now).expect("take");
+            one.take_pq_cert(two.cert(), &hex::encode(&old.raw), now, now).expect("take");
             assert!(!one.announce_pq_sig(now).expect("quiet"), "round {r}");
         }
         assert_eq!(envelopes(&one), made);

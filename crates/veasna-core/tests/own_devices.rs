@@ -185,7 +185,7 @@ fn a_new_device_gets_the_history_and_files() {
     assert_eq!(offer.len(), 1);
     let (give, want) = a1.sync_answer(&offer, 0, &a2_cert).expect("answer");
     assert!(want.is_empty() || want.iter().all(|w| !give.iter().any(|g| &g.id == w)));
-    let (n, events) = a2.take_history(&give, T0 + 105);
+    let (n, events) = a2.take_history(&give, &a1_cert, T0 + 105);
     assert!(n >= 3, "{n} {events:?}");
     let got = a2.messages(&bob.root(), 10).expect("m");
     let texts: Vec<(&str, bool)> = got.iter().map(|m| (m.text.as_str(), m.outgoing)).collect();
