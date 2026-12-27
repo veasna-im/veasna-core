@@ -1021,11 +1021,13 @@ impl Core {
     /// Group work on a timer: healing rekeys, invites going again, capability notes. Call it every
     /// round; it sends nothing when nothing is due.
     pub fn run_group_tasks(&mut self, now_ms: i64) -> Result<usize> {
+        // First: nobody can be told anything once this certificate has ended (§2.2.1).
+        let told = self.tell_groups_cert(now_ms)?;
         let a = self.run_heals(now_ms)?;
         let b = self.resend_invites(now_ms)?;
         let c = self.send_caps(now_ms)?;
         let d = self.run_succession(now_ms)?;
-        Ok(a + b + c + d)
+        Ok(told + a + b + c + d)
     }
 }
 

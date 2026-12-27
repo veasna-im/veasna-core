@@ -67,15 +67,18 @@ impl Node {
     }
 
     /// Hands every pack we published to our relays again (same version, so nothing changes but
-    /// how long they keep it) and re-sends files they lost. Returns how many packs a relay took.
+    /// how long they keep it, and our certificate if it was renewed) and re-sends files they lost.
+    /// Returns how many packs a relay took.
     pub async fn renew_sticker_packs(&self) -> usize {
         let packs = self.core().own_sticker_packs().unwrap_or_default();
         let mut n = 0;
-        for p in packs {
+        for kept in packs {
+            let p = self.core().with_current_cert(kept.clone());
             if let Ok(relays) = self.put_sticker_pack(&p.doc, &p.cert, &p.sig).await {
                 n += 1;
-                if relays != p.relays {
-                    let _ = self.core().keep_own_sticker_pack(OwnPack { relays, ..p });
+                let now = OwnPack { relays, ..p };
+                if now != kept {
+                    let _ = self.core().keep_own_sticker_pack(now);
                 }
             }
         }

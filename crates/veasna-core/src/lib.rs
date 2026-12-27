@@ -36,6 +36,7 @@ pub mod quickdrop;
 pub mod relay_admin;
 pub mod relays;
 mod removal;
+mod renewal;
 pub mod status;
 pub mod sticker_maker;
 pub mod stickers;
@@ -362,8 +363,14 @@ impl Core {
             return Err(Error::Invalid("name is longer than 64 bytes"));
         }
         let dev = DeviceKeys::generate();
-        let cert =
-            DeviceCert::issue(&root, dev.sign_public(), dev.enc_public(), 1, now_ms, now_ms + 365 * DAY_MS);
+        let cert = DeviceCert::issue(
+            &root,
+            dev.sign_public(),
+            dev.enc_public(),
+            1,
+            now_ms,
+            now_ms + identity::CERT_LIFE_MS,
+        );
         Self::init_with(store, root, dev, cert, name)
     }
 
@@ -491,16 +498,7 @@ impl Core {
     /// Keeps a verified certificate, unless we hold one for that device which it doesn't replace
     /// (§2.2). True when it was kept.
     fn store_cert(&self, c: &DeviceCert) -> Result<bool> {
-        let held: Option<Vec<u8>> = self
-            .store
-            .db
-            .query_row(
-                "SELECT cert FROM devices WHERE device_sign = ?1",
-                params![&c.device_sign_pub[..]],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if held.and_then(|raw| DeviceCert::parse(&raw).ok()).is_some_and(|h| !c.replaces(&h)) {
+        if self.held_cert(&c.device_sign_pub)?.is_some_and(|h| !c.replaces(&h)) {
             return Ok(false);
         }
         // Updated in place: the row's number says whether the device came before a pin (§2.4.1).

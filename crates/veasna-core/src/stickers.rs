@@ -8,7 +8,7 @@
 use rusqlite::{OptionalExtension as _, params};
 use veasna_proto::body::Body;
 use veasna_proto::envelope::Kind;
-use veasna_proto::identity::PublicKey;
+use veasna_proto::identity::{DeviceCert, PublicKey};
 pub use veasna_proto::sticker::{MAX_FILE, Source, Sticker, p2p, webp_info};
 
 use crate::{Core, Error, Message, Result};
@@ -302,6 +302,16 @@ impl Core {
         Ok((doc, hex::encode(self.cert().to_bytes()), sig))
     }
 
+    /// The pack with this device's certificate of today. Its signature is the device key's over the
+    /// document alone, so it stays good; the certificate it was published with ends (§2.2).
+    pub(crate) fn with_current_cert(&self, mut p: OwnPack) -> OwnPack {
+        let old = hex::decode(&p.cert).ok().and_then(|b| DeviceCert::parse(&b).ok());
+        if old.is_some_and(|c| self.cert().replaces(&c)) {
+            p.cert = hex::encode(self.cert().to_bytes());
+        }
+        p
+    }
+
     /// Records a pack as published to `relays`, replacing an older version.
     pub(crate) fn keep_own_sticker_pack(&self, p: OwnPack) -> Result<()> {
         let id = serde_json::from_str::<p2p::PackDoc>(&p.doc).map(|d| d.pack).unwrap_or_default();
@@ -393,7 +403,7 @@ mod tests {
 
     #[test]
     fn own_pack_is_signed_versioned_and_kept() {
-        let core =
+        let mut core =
             Core::create(crate::Store::open(":memory:", &[3; 32]).expect("store"), "Me", 1_800_000_000_000)
                 .expect("account");
         let pic = crate::sticker_maker::make_sticker(&{
@@ -424,6 +434,15 @@ mod tests {
             (Some(&*format!("p2p:{}", hex::encode(core.root()))), Some("https://r.example/"))
         );
         assert!(core.sign_sticker_pack("Bad Id", "x", "", &[], 8).is_err());
+
+        // A year on, the pack still checks out with the renewed certificate, and only with that.
+        let later = 1_800_000_000_000 + 400 * 86_400_000;
+        assert!(core.renew_cert(later).expect("renew"));
+        let old = core.own_sticker_packs().expect("packs").remove(0);
+        assert!(p2p::verify_published(&old.doc, &old.cert, &old.sig, later).is_none());
+        let new = core.with_current_cert(old.clone());
+        assert!(p2p::verify_published(&new.doc, &new.cert, &new.sig, later).is_some());
+        assert_eq!((&new.doc, &new.sig), (&old.doc, &old.sig));
         core.forget_own_sticker_pack("mine").expect("forgot");
         assert!(core.own_sticker_packs().expect("packs").is_empty());
     }

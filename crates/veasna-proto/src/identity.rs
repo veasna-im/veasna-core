@@ -15,6 +15,9 @@ pub type PublicKey = [u8; 32];
 /// Milliseconds in a day.
 pub const DAY_MS: i64 = 86_400_000;
 
+/// How long a new device certificate is valid (PROTOCOL §2.2).
+pub const CERT_LIFE_MS: i64 = 365 * DAY_MS;
+
 // ---------------------------------------------------------------------------------------------
 // §2.1 Keys
 

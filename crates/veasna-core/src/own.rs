@@ -2,8 +2,9 @@
 //!
 //! Every device of an account holds the root seed, so all of them can open what is sealed to the
 //! account-sync key. A device makes itself known with a plaintext certificate announcement: in
-//! its own relay mailbox every 6 hours, and once to each approved contact. The announcement is
-//! dated with the certificate's issue time, so it is the same envelope each time.
+//! its own relay mailbox every 6 hours, and once to each approved contact (a renewed certificate
+//! monthly, see `renewal`). The announcement is dated with the certificate's issue time, so it is
+//! the same envelope each time.
 
 use crate::{Core, Error, Event, Result, key32};
 use rusqlite::{OptionalExtension, params};
@@ -15,7 +16,7 @@ pub(crate) const ANNOUNCE_EVERY_MS: i64 = 6 * 3_600_000;
 /// Own-mailbox rows are kept this long after the put, so this device never acknowledges (and
 /// so deletes) what it left there for its other devices.
 const OWN_MAIL_KEEP_MS: i64 = 30 * 86_400_000;
-const META_ANNOUNCED: &str = "own_cert_announced_ms";
+pub(crate) const META_ANNOUNCED: &str = "own_cert_announced_ms";
 const META_TOLD: &str = "cert_told";
 
 /// One device of this account.
@@ -128,15 +129,21 @@ impl Core {
     }
 
     /// Queues this device's certificate announcement: to the own relay mailbox when the last one
-    /// is 6 hours old, and once to every approved contact that hasn't had it. Returns true when
-    /// something was queued.
+    /// is 6 hours old, and to every approved contact that hasn't had this certificate. A renewed
+    /// one goes to the other own devices directly too, and to everyone again once a month
+    /// (§2.2.1). Returns true when something was queued.
     pub fn announce_self(&mut self, now_ms: i64) -> Result<bool> {
         let reminded = self.remind_own_notices(now_ms)?;
         let me = self.root();
-        let told: Vec<String> =
-            self.store.meta(META_TOLD)?.and_then(|j| serde_json::from_slice(&j).ok()).unwrap_or_default();
-        let untold: Vec<PublicKey> =
-            self.approved_roots()?.into_iter().filter(|r| !told.contains(&hex::encode(r))).collect();
+        let mut told = self.told_map(META_TOLD)?;
+        let mut people = self.approved_roots()?;
+        if self.cert().seq > 1 {
+            people.push(me);
+        }
+        let untold: Vec<(PublicKey, i64)> = people
+            .into_iter()
+            .filter_map(|r| self.tell_ttl(&told, &hex::encode(r), now_ms).map(|ttl| (r, ttl)))
+            .collect();
         let last = self
             .store
             .meta(META_ANNOUNCED)?
@@ -168,26 +175,26 @@ impl Core {
                 params![META_ANNOUNCED, &now_ms.to_be_bytes()[..]],
             )?;
         }
-        let mut told = told;
-        for root in &untold {
+        for (root, ttl_ms) in &untold {
+            let who = hex::encode(root);
             let env = Envelope::announce(Kind::Cert, &cert, &me, &mailbox_tag(root), issued)?;
             tx.execute(
                 "INSERT OR IGNORE INTO envelopes (env_id, conv, hlc_ms, json) VALUES (?1, ?2, ?3, ?4)",
                 params![env.id, &me[..], issued, env.to_json()],
             )?;
-            for d in self.devices_of(root, now_ms)? {
+            for d in self.devices_to_tell(root, now_ms)? {
                 tx.execute(
                     "INSERT OR IGNORE INTO outbox (env_id, device_sign, root, expires_at_ms) VALUES (?1, ?2, ?3, ?4)",
-                    params![env.id, &d.device_sign_pub[..], &root[..], now_ms + crate::OUTBOX_TTL_MS],
+                    params![env.id, &d.device_sign_pub[..], &root[..], now_ms + ttl_ms],
                 )?;
             }
-            self.queue_own_notices(&tx, root, hlc, now_ms)?;
-            told.push(hex::encode(root));
+            // Someone who never heard of this device also needs to know which ones were removed.
+            if *root != me && !told.contains_key(&who) {
+                self.queue_own_notices(&tx, root, hlc, now_ms)?;
+            }
+            self.note_told(&mut told, who, now_ms);
         }
-        tx.execute(
-            "INSERT OR REPLACE INTO meta (k, v) VALUES (?1, ?2)",
-            params![META_TOLD, serde_json::to_vec(&told).unwrap_or_default()],
-        )?;
+        self.save_told(META_TOLD, &told)?;
         tx.commit()?;
         Ok(true)
     }
