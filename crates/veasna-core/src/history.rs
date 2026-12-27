@@ -12,11 +12,9 @@ use veasna_proto::identity::{DeviceCert, PublicKey, dm_conv_uid, local_dm_chat_i
 const MAX_REPLY_BYTES: usize = 12 * 1024 * 1024;
 
 /// From a device whose certificate has ended or that was removed since, take what tells about the
-/// past. What speaks for the device today (it asks, answers, invites, or names its keys and
+/// past. What speaks for the device today (it invites, answers, or names its keys and
 /// abilities) is left out.
 pub(crate) fn keep_past_only(body: &mut Body) {
-    body.contact_request = None;
-    body.contact_accept = None;
     body.group_invite = None;
     body.group_invite_reply = None;
     body.device_caps = None;

@@ -1077,6 +1077,11 @@ impl Core {
         if !self.pq_gate(env, &opened, now_ms, history)? {
             return Ok(Event::Ignored);
         }
+        if history {
+            // Settled long ago; the contact list comes from §7.1. They also carry certificates.
+            body.contact_request = None;
+            body.contact_accept = None;
+        }
         if lapsed {
             crate::history::keep_past_only(&mut body);
         }

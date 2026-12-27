@@ -2201,8 +2201,9 @@ fetch_blobs {blobs: [{sha256_hex, file_key_hex, file_name}] ≤ 32}  →
 - **No new devices.** A certificate in the history may replace the one held for a device the
   receiver knows. It MUST NOT add a device: that device may be long gone, and the receiver may not
   have heard of its removal.
-- **Notes from such a device.** Of its notes, contact requests and answers, group invitations and
-  replies, `device_caps` and `pq_key` have no effect: they speak for a device that no longer does.
+- **Notes.** Contact requests and answers in the history have no effect: the contacts come with
+  §7.1. From a device whose certificate has ended or that was removed, group invitations and
+  replies, `device_caps` and `pq_key` have none either: they speak for a device that no longer does.
 - **Refused envelopes.** A receiver remembers which envelopes it refused for good, or holds for an
   attestation, and which device sent them. It lists them in `ids` when it dials that device and
   leaves them out of `want`, so they don't travel every round. (Lite before 2026-12-27 refuses old
