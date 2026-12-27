@@ -92,6 +92,12 @@ fn settle(all: &mut [&mut Dev], start: i64) -> usize {
     panic!("still sending after 20 rounds");
 }
 
+/// The envelopes that are new to someone in 16 hours. Two own devices tell each other what they
+/// can do every 6 hours (§4.8.10), so with a linked device that isn't zero.
+fn traffic(all: &mut [&mut Dev], start: i64) -> usize {
+    (0..96).map(|r| round(all, start + r * 10 * MINUTE)).sum()
+}
+
 /// Bob and Alice, approved contacts, met at `at`.
 fn meet(a: &mut Dev, b: &mut Dev, at: i64) {
     let link = b.core.card_link("https://relay.example.org/", &[], at + b.ahead).expect("link");
@@ -154,6 +160,7 @@ fn everyone_takes_the_new_certificate_and_then_it_is_quiet() {
     meet(&mut phone, &mut bob, T0 + 1);
     let mut laptop = linked(&phone, T0 + 100 * DAY_MS);
     settle(&mut [&mut phone, &mut laptop, &mut bob], T0 + 100 * DAY_MS + MINUTE);
+    let before = traffic(&mut [&mut phone, &mut laptop, &mut bob], T0 + 100 * DAY_MS + 31 * MINUTE);
 
     // Only the phone is due.
     bob.core.renew_cert(T0 + 300 * DAY_MS).expect("renew");
@@ -166,12 +173,9 @@ fn everyone_takes_the_new_certificate_and_then_it_is_quiet() {
         assert_eq!(seen_by(who, &phone, later).as_ref(), Some(phone.core.cert()));
         assert_eq!(who.core.devices_of(&phone.core.root(), now).expect("devices").len(), 2);
     }
-    // Nothing more moves for the rest of the day but the repeats of the own mailbox, which nobody
-    // stores twice.
-    let quiet: usize = (0..200)
-        .map(|r| round(&mut [&mut phone, &mut laptop, &mut bob], now + 30 * MINUTE + r * 5 * MINUTE))
-        .sum();
-    assert_eq!(quiet, 0);
+    // The hours after it are as quiet as the hours before it.
+    let after = traffic(&mut [&mut phone, &mut laptop, &mut bob], now + 30 * MINUTE);
+    assert_eq!(after, before);
     text_reaches(&mut bob, &mut phone, "after the old one ended", later);
 }
 
