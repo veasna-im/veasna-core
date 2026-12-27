@@ -90,6 +90,34 @@ device: of two with the same `seq`, the later `issued_at_ms` wins, then the grea
 devices end with the same one. *Note:* `issued_at_ms` is not
 checked against the clock, so a device with a slow clock still accepts new certificates. Vector: `device_certificate`.
 
+#### 2.2.1 Renewing a certificate
+
+Every device of an account holds the root key (§8), so a device renews its own certificate, without
+asking the person. Nothing here is new on the wire.
+
+- **When.** From 90 days before `expires_at_ms`, and at its next start when that has passed. That is
+  longer than mail waits anywhere (30 days), so nothing sealed with the old certificate arrives after
+  its end.
+- **What.** The same `device_sign_pub` and `device_enc_pub`, `seq` one above the highest the device
+  knows for itself, `issued_at_ms` now, and 365 days. The new certificate is for the same device:
+  receivers keep the row, pins and keys they have for it, and only replace the certificate.
+- **Who.** A device MUST renew only its own certificate, so two devices never write certificates for
+  the same one. A removed device (§4.7.1) MUST NOT renew; if one does, its revocation still beats the
+  new certificate (§2.3).
+- **Who hears of it.** The device announces it (§4.7) in its own relay mailbox, to its other devices
+  and to each approved contact, and again every 30 days, for those who were away. When every device
+  it knows of someone has expired, the announcement goes to those devices, so two people who were
+  both away find each other again. Members of its groups who aren't contacts get a `group_devices`
+  (§4.8.6) with only its own entry, by the same rules. An expired device gets no messages.
+- **No answers.** A device MUST NOT announce because it received a certificate. These rules go by the
+  calendar alone, so renewals can't echo.
+- A device also keeps a newer certificate that a device it knows shows in `hello` or `hello_ok`
+  (§6.2).
+- **Clocks.** A clock that is ahead renews early, which does no harm. A clock that is far behind
+  renews once it is right.
+
+*Note:* versions of Lite before 2026-12-27 never renew. They take a renewed certificate from others.
+
 ### 2.3 Device revocation (160 bytes)
 
 ```
@@ -925,6 +953,7 @@ clear**, in an envelope with no recipients:
   fetched, it goes on answering `duplicate` for 7 days (§9.5), then stores the next one again. In
   those days a new device learns this one from any other envelope it signed.
 - once to each approved contact, directly, so contacts can write to a device they have never seen.
+  A renewed certificate goes out more often (§2.2.1).
 
 A device also learns another device of its own account from any envelope that device signed.
 Vector: `cert_announcement`.
@@ -1144,6 +1173,7 @@ A receiver acts on it only when it holds the group and the sender is in its curr
 It keeps a certificate only when it verifies (§2.2) and names that member's root, and only for
 members in that list. Apps that don't know the field ignore it, as ImCloud does `group_routes`.
 Members who are still unreachable get the message when the sender reaches them later.
+A device that renewed its certificate sends one too, with only its own entry (§2.2.1).
 
 An app that implements §4.8.7 MUST also send `group_devices` after every `init` and `rotate_key`, as
 this section says, and apply it as written. It never shares an envelope with `group_event`.
@@ -2820,6 +2850,7 @@ HLC (§4.1) keeps a device's own envelopes in order even when its clock steps ba
 
 | Date | Change |
 |---|---|
+| 2026-12-27 | §2.2.1 Renewing a certificate (new): when a device renews its own, who hears of it and how often. No format change. |
 | 2026-12-27 | §4.6 apps refuse emoji in a name their own user newly chooses; receivers go on accepting names that have them. No format change. |
 | 2026-12-25 | §4.7: a device announces a certificate with `hlc_ms` = the certificate's `issued_at_ms`, so it is the same envelope every time. Nothing changes for receivers. |
 | 2026-12-24 | §4.7.1 Removing a device (new): who sends the revocation, once; the removed device stops when it hears of it. §4.7: a revocation of the receiving device is no longer ignored. No format change. |

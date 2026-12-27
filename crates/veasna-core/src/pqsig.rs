@@ -282,6 +282,10 @@ impl Core {
             if self.store.meta(&key)?.as_deref() == Some(fp.as_bytes()) {
                 continue;
             }
+            if root != me && self.devices_of(&root, now_ms)?.is_empty() {
+                // Every device we know of theirs has expired: wait for a new certificate.
+                continue;
+            }
             if root == me && own.len() < 2 {
                 // Nobody to tell yet: wait for a second device.
                 continue;

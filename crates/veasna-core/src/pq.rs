@@ -129,6 +129,10 @@ impl Core {
         let mut targets = self.approved_roots()?;
         targets.push(me);
         for root in targets {
+            if root != me && self.devices_of(&root, now_ms)?.is_empty() {
+                // Every device we know of theirs has expired: wait for a new certificate.
+                continue;
+            }
             let fp = if root == me {
                 mine.clone()
             } else {

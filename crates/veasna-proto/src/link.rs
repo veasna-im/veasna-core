@@ -259,7 +259,7 @@ impl LinkGrant {
     /// Signs a certificate for the requesting device (seq 1, 365 days).
     pub fn issue(root: &RootKey, req: &LinkRequest, name: &str, now_ms: i64) -> Result<(Self, DeviceCert)> {
         let (s, e) = req.keys()?;
-        let cert = DeviceCert::issue(root, s, e, 1, now_ms, now_ms + 365 * 86_400_000);
+        let cert = DeviceCert::issue(root, s, e, 1, now_ms, now_ms + crate::identity::CERT_LIFE_MS);
         let grant = Self {
             t: "link_grant".into(),
             cert_hex: hex::encode(cert.to_bytes()),

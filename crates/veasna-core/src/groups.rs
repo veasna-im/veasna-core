@@ -775,46 +775,50 @@ impl Core {
         ttl_ms: i64,
         now_ms: i64,
     ) -> Result<()> {
-        let me = self.root();
-        {
-            let devices: Vec<DeviceCert> = if *root == me {
-                self.devices_of(&me, now_ms)?
-                    .into_iter()
-                    .filter(|c| c.device_sign_pub != self.cert().device_sign_pub)
-                    .collect()
-            } else {
-                self.devices_of(root, now_ms)?
-            };
-            let mut enc: Vec<PublicKey> = devices.iter().map(|c| c.device_enc_pub).collect();
-            enc.push(self.cert().device_enc_pub);
-            let others: Vec<DeviceCert> = if *root == me { devices.clone() } else { Vec::new() };
-            let theirs: Vec<DeviceCert> = if *root == me { Vec::new() } else { devices.clone() };
-            if *root == me {
-                enc.push(self.sync_keys().enc_public());
-            }
-            let pq = self.pq_keys_with_sync(&theirs, &others, *root == me)?;
-            let pq: Vec<(PublicKey, &[u8])> = pq.iter().map(|(k, ek)| (*k, ek.as_slice())).collect();
-            let hlc = self.next_hlc(now_ms)?;
-            let env = envelope::seal(&Seal {
-                kind: Kind::GroupEvent,
-                conv_uid: *uid,
-                mailbox_tag: mailbox_tag(root),
-                hlc_ms: hlc,
-                random_id: 0,
-                expires_at_ms: if ttl_ms > 0 { hlc + ttl_ms } else { 0 },
-                body_json: json,
-                sender: &self.dev,
-                sender_cert: self.cert(),
-                recipients: &enc,
-                pq_keys: &pq,
-                pq_signer: Some(self.pq_signer()),
-            })?;
-            self.queue(&env, uid, &devices, now_ms)?;
-            if *root == me {
-                self.store
-                    .db
-                    .execute("INSERT OR IGNORE INTO own_mail (env_id) VALUES (?1)", params![env.id])?;
-            }
+        let me = self.cert().device_sign_pub;
+        let devices: Vec<DeviceCert> =
+            self.devices_of(root, now_ms)?.into_iter().filter(|c| c.device_sign_pub != me).collect();
+        self.hand_out_to(uid, root, json, ttl_ms, devices, now_ms)
+    }
+
+    /// [`Core::hand_out_one`] for these devices of the account.
+    pub(crate) fn hand_out_to(
+        &mut self,
+        uid: &[u8; 32],
+        root: &PublicKey,
+        json: &str,
+        ttl_ms: i64,
+        devices: Vec<DeviceCert>,
+        now_ms: i64,
+    ) -> Result<()> {
+        let own = *root == self.root();
+        let mut enc: Vec<PublicKey> = devices.iter().map(|c| c.device_enc_pub).collect();
+        enc.push(self.cert().device_enc_pub);
+        if own {
+            enc.push(self.sync_keys().enc_public());
+        }
+        let (theirs, others): (&[DeviceCert], &[DeviceCert]) =
+            if own { (&[], &devices) } else { (&devices, &[]) };
+        let pq = self.pq_keys_with_sync(theirs, others, own)?;
+        let pq: Vec<(PublicKey, &[u8])> = pq.iter().map(|(k, ek)| (*k, ek.as_slice())).collect();
+        let hlc = self.next_hlc(now_ms)?;
+        let env = envelope::seal(&Seal {
+            kind: Kind::GroupEvent,
+            conv_uid: *uid,
+            mailbox_tag: mailbox_tag(root),
+            hlc_ms: hlc,
+            random_id: 0,
+            expires_at_ms: if ttl_ms > 0 { hlc + ttl_ms } else { 0 },
+            body_json: json,
+            sender: &self.dev,
+            sender_cert: self.cert(),
+            recipients: &enc,
+            pq_keys: &pq,
+            pq_signer: Some(self.pq_signer()),
+        })?;
+        self.queue(&env, uid, &devices, now_ms)?;
+        if own {
+            self.store.db.execute("INSERT OR IGNORE INTO own_mail (env_id) VALUES (?1)", params![env.id])?;
         }
         Ok(())
     }

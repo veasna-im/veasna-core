@@ -297,6 +297,11 @@ impl Node {
         if core.removed().map_err(|e| NetError::Bind(e.to_string()))? {
             return Err(NetError::Removed);
         }
+        // Before anyone sees it: a device that was off past the end of its certificate would be
+        // refused everywhere (§2.2.1).
+        if let Err(e) = core.renew_cert(now_ms()) {
+            tracing::warn!("renew this device's certificate: {e}");
+        }
         let secret = SecretKey::from_bytes(&core.endpoint_secret());
         let mut cfg = cfg;
         // The list built into this crate is taken only when it is newer than the one in the store,
@@ -930,6 +935,7 @@ impl Node {
             }
         };
         self.note_hint(&remote, hint.as_ref());
+        let _ = self.core().refresh_cert(&cert);
         let _ = self.core().note_own_device(&cert, Some(&app), now);
         // A device that reached us can be reached the same way (PROTOCOL §6.4): mail for it goes
         // out even when we never heard its beacon and its card had no address. These are fresh, so
@@ -1065,6 +1071,9 @@ impl Node {
                     *seen = passes;
                     self.mail_wake.notify_waiters();
                 }
+            }
+            if let Err(e) = self.core().renew_cert(now_ms()) {
+                tracing::warn!("renew this device's certificate: {e}");
             }
             if let Err(e) = self.core().announce_self(now_ms()) {
                 tracing::debug!("announce this device: {e}");
@@ -1265,6 +1274,7 @@ impl Node {
                         return Err(NetError::Protocol("device key mismatch".into()));
                     }
                     self.note_hint(device, hint.as_ref());
+                    let _ = self.core().refresh_cert(&c);
                     let _ = self.core().note_own_device(&c, Some(&app), now_ms());
                 }
                 Message::Refused { reason } => return Err(NetError::Refused(reason)),
