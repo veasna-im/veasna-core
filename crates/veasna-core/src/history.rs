@@ -128,9 +128,6 @@ impl Core {
 
     fn skip(&self, env: &Envelope, from: &PublicKey, held: bool) -> Result<()> {
         let conv = hex::decode(&env.conv_uid).unwrap_or_default();
-        if !conv.is_empty() {
-            return Ok(());
-        }
         self.store.db.execute(
             "INSERT INTO history_skip (env_id, device, conv, hlc_ms, held) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(env_id, device) DO UPDATE SET held = ?5",
@@ -262,7 +259,7 @@ impl Core {
         let mut n = 0;
         let mut events = Vec::new();
         for e in sorted {
-            match self.take(e, now_ms, false) {
+            match self.take(e, now_ms, true) {
                 Ok(Event::Duplicate) => {}
                 Ok(Event::Ignored) if self.is_held(&e.id).unwrap_or(false) => {
                     let _ = self.skip(e, &from.device_sign_pub, true);
