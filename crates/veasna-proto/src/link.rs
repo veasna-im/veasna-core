@@ -9,7 +9,7 @@
 //! open; check; keep
 //! ```
 
-use crate::identity::{DeviceCert, PublicKey, RootKey};
+use crate::identity::{DeviceCert, PublicKey, Revocation, RootKey};
 use crate::pairing::Code;
 use crate::{Error, Result};
 use base64::Engine as _;
@@ -23,6 +23,8 @@ use zeroize::{Zeroize, Zeroizing};
 pub const DOMAIN: &str = "veasna-link-v1";
 /// The QR code's link prefix.
 pub const LINK_PREFIX: &str = "veasna://link/";
+/// Removals one grant carries: sealed, it has to fit the relay's 6 KiB per message.
+pub const MAX_GRANT_REVOCATIONS: usize = 10;
 const QR_VERSION: u8 = 0x01;
 
 /// The 64 emoji of the check (§8), with the names screen readers and the CLI use.
@@ -241,6 +243,10 @@ pub struct LinkGrant {
     pub root_seed_hex: String,
     /// The account's display name.
     pub name: String,
+    /// Removals of the account's own devices (§2.3), newest first, so the new device knows them
+    /// before it meets any other. Older versions don't send it and ignore it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revocations_hex: Vec<String>,
 }
 
 impl Drop for LinkGrant {
@@ -265,8 +271,26 @@ impl LinkGrant {
             cert_hex: hex::encode(cert.to_bytes()),
             root_seed_hex: hex::encode(&root.seed()[..]),
             name: clip(name),
+            revocations_hex: Vec::new(),
         };
         Ok((grant, cert))
+    }
+
+    /// Adds removals of the account's own devices, given newest first, as many as fit.
+    pub fn add_revocations(&mut self, newest_first: &[Revocation]) {
+        self.revocations_hex =
+            newest_first.iter().take(MAX_GRANT_REVOCATIONS).map(|r| hex::encode(r.to_bytes())).collect();
+    }
+
+    /// The removals in the grant that `root` signed. Each is checked by its own signature; one
+    /// that doesn't check out is skipped.
+    pub fn revocations(&self, root: &PublicKey) -> Vec<Revocation> {
+        self.revocations_hex
+            .iter()
+            .take(MAX_GRANT_REVOCATIONS)
+            .filter_map(|h| Revocation::verify(&hex::decode(h).ok()?).ok())
+            .filter(|r| r.user_root_pub == *root)
+            .collect()
     }
 
     /// Checks the grant against this device's keys: the seed derives the certificate's root,
@@ -351,6 +375,38 @@ mod tests {
         let mut bad = grant.clone();
         bad.root_seed_hex = hex::encode([9u8; 32]);
         assert!(bad.check(&dev.sign_public(), &dev.enc_public(), 2_000).is_err());
+    }
+
+    #[test]
+    fn a_grant_carries_removals_and_still_fits_one_message() {
+        let (root, dev) = (RootKey::generate(), DeviceKeys::generate());
+        let req = LinkRequest::new(&dev.sign_public(), &dev.enc_public(), "Phone", "x");
+        let (mut grant, _) = LinkGrant::issue(&root, &req, &"x".repeat(64), 1_000).expect("issue");
+        // Without removals nothing changes on the wire.
+        let plain = serde_json::to_string(&grant).expect("json");
+        assert!(!plain.contains("revocations_hex"));
+        let old: LinkGrant = serde_json::from_str(&plain).expect("an older app's grant");
+        assert!(old.revocations(&root.public()).is_empty());
+
+        let revs: Vec<Revocation> =
+            (0..20u8).map(|n| Revocation::issue(&root, [n; 32], 1, 2_000 - n as i64)).collect();
+        grant.add_revocations(&revs);
+        assert_eq!(grant.revocations(&root.public()), revs[..MAX_GRANT_REVOCATIONS]);
+        // Version byte and tag, then base64.
+        let json = serde_json::to_string(&grant).expect("json");
+        assert!((json.len() + 17).div_ceil(3) * 4 <= 6 * 1024, "{}", json.len());
+
+        // One of another account, a changed one and rubbish are skipped, the rest is kept.
+        let mut changed = revs[1].to_bytes();
+        changed[90] ^= 1;
+        let other = Revocation::issue(&RootKey::generate(), [9; 32], 1, 2_000);
+        grant.revocations_hex = vec![
+            hex::encode(other.to_bytes()),
+            hex::encode(changed),
+            "no".into(),
+            hex::encode(revs[2].to_bytes()),
+        ];
+        assert_eq!(grant.revocations(&root.public()), revs[2..3]);
     }
 
     #[test]

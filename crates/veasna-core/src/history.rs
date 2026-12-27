@@ -14,11 +14,28 @@ const MAX_REPLY_BYTES: usize = 12 * 1024 * 1024;
 /// From a device whose certificate has ended or that was removed since, take what tells about the
 /// past. What speaks for the device today (it invites, answers, or names its keys and
 /// abilities) is left out.
-pub(crate) fn keep_past_only(body: &mut Body) {
+///
+/// From a removed device also where the person's mail waits and their profile: the device that
+/// removes another sends both again (§4.7.1). Nobody does when a certificate has only ended, so
+/// then they stay.
+pub(crate) fn keep_past_only(body: &mut Body, why: Lapsed) {
+    if why == Lapsed::Removed {
+        body.mailbox_helper = None;
+        body.profile = None;
+    }
     body.group_invite = None;
     body.group_invite_reply = None;
     body.device_caps = None;
     body.pq_key = None;
+}
+
+/// Why the sender of an old message could no longer write today.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lapsed {
+    /// Its certificate has ended.
+    Ended,
+    /// Its account removed it.
+    Removed,
 }
 
 /// Whether an envelope refused with `e` would be refused every time it came.
@@ -53,9 +70,9 @@ impl Core {
     }
 
     /// Checks an opened envelope's sender against removals. Live, a removed device is refused
-    /// whatever the date. In history (§7.2) it is refused from its removal on. True when the
-    /// sender could no longer write today: its certificate has ended or it was removed.
-    pub(crate) fn lapsed(&self, opened: &Opened, now_ms: i64, history: bool) -> Result<bool> {
+    /// whatever the date. In history (§7.2) it is refused from its removal on. Says why the
+    /// sender could no longer write today, if so.
+    pub(crate) fn lapsed(&self, opened: &Opened, now_ms: i64, history: bool) -> Result<Option<Lapsed>> {
         let cert = &opened.sender_cert;
         let removed_ms = self
             .revocations(&cert.user_root_pub)?
@@ -76,7 +93,10 @@ impl Core {
         if ended && !chat {
             return Err(veasna_proto::Error::Expired.into());
         }
-        Ok(ended || removed_ms.is_some())
+        Ok(match removed_ms {
+            Some(_) => Some(Lapsed::Removed),
+            None => ended.then_some(Lapsed::Ended),
+        })
     }
 
     /// The offer for `device`: what we hold, and what it gave us that we don't take, so it

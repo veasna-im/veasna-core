@@ -517,10 +517,15 @@ impl Core {
     /// What a new approved contact gets from us: where our mail waits, our profile, badges and
     /// stamp.
     pub(crate) fn welcome_notes(&mut self, to: &PublicKey, now_ms: i64) -> Result<()> {
-        self.send_helper(to, now_ms)?;
-        self.send_profile(to, now_ms)?;
+        self.tell_about_me(to, now_ms)?;
         self.send_honour(to, now_ms)?;
         self.send_rep(to, now_ms)
+    }
+
+    /// Where our mail waits (§9.3) and our profile (§4.6), for one contact.
+    pub(crate) fn tell_about_me(&mut self, to: &PublicKey, now_ms: i64) -> Result<()> {
+        self.send_helper(to, now_ms)?;
+        self.send_profile(to, now_ms)
     }
 
     /// The profile view of a contact or of yourself.

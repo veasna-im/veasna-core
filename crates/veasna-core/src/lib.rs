@@ -386,6 +386,8 @@ impl Core {
         let name = if grant.name.len() > card::MAX_NAME { "" } else { grant.name.as_str() };
         let core = Self::init_with(store, root, dev, cert, name)?;
         core.store.set_meta("linked_at", &now_ms.to_be_bytes())?;
+        // Before anything comes from another device (§8).
+        core.keep_granted_removals(&grant.revocations(&core.root()))?;
         Ok(core)
     }
 
@@ -396,7 +398,8 @@ impl Core {
         req: &veasna_proto::link::LinkRequest,
         now_ms: i64,
     ) -> Result<veasna_proto::link::LinkGrant> {
-        let (grant, cert) = veasna_proto::link::LinkGrant::issue(&self.root, req, &self.name, now_ms)?;
+        let (mut grant, cert) = veasna_proto::link::LinkGrant::issue(&self.root, req, &self.name, now_ms)?;
+        grant.add_revocations(&self.own_notices()?);
         self.store_cert(&cert)?;
         Ok(grant)
     }
@@ -1082,8 +1085,8 @@ impl Core {
             body.contact_request = None;
             body.contact_accept = None;
         }
-        if lapsed {
-            crate::history::keep_past_only(&mut body);
+        if let Some(lapsed) = lapsed {
+            crate::history::keep_past_only(&mut body, lapsed);
         }
         if tracing::enabled!(tracing::Level::TRACE) {
             // Field names only: never log what people wrote.

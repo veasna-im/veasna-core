@@ -71,7 +71,25 @@ impl Core {
             }
         }
         tx.commit()?;
-        self.rekey_groups(now_ms)
+        let done = self.rekey_groups(now_ms)?;
+        // A device that gets the history later doesn't take these from the removed one (§7.2).
+        // Once per removal: doing it again returns above.
+        for root in &contacts {
+            if let Err(e) = self.tell_about_me(root, now_ms) {
+                tracing::debug!("mailboxes and profile after a removal: {e}");
+            }
+        }
+        Ok(done)
+    }
+
+    /// Keeps the removals that came with the grant that made this device one of the account (§8).
+    pub(crate) fn keep_granted_removals(&self, list: &[Revocation]) -> Result<()> {
+        let tx = self.store.db.unchecked_transaction()?;
+        for rev in list {
+            store_notice(&tx, rev)?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// True once another device of the account removed this one. It then sends and takes nothing.
@@ -103,7 +121,7 @@ impl Core {
     }
 
     /// The account's own notices, newest first.
-    fn own_notices(&self) -> Result<Vec<Revocation>> {
+    pub(crate) fn own_notices(&self) -> Result<Vec<Revocation>> {
         self.newest_notices(&self.root(), MAX_NOTICES)
     }
 
