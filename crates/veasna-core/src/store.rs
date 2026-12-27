@@ -324,6 +324,14 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         here INTEGER NOT NULL DEFAULT 1
     );
     "#,
+    // 23: history an own device gave us that we didn't take (§7.2), so it isn't sent every round:
+    // refused for good, or (`held`) waiting in pq_held for its sender's attestation.
+    r#"
+    CREATE TABLE history_skip (
+        env_id TEXT NOT NULL, device BLOB NOT NULL, conv BLOB NOT NULL, hlc_ms INTEGER NOT NULL,
+        held INTEGER NOT NULL, PRIMARY KEY (env_id, device)
+    );
+    "#,
 ];
 
 /// An open store.

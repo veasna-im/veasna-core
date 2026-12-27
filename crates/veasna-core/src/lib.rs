@@ -1028,6 +1028,12 @@ impl Core {
     /// Takes an envelope from any route: opens it, checks who may write (PROTOCOL §4.4), and
     /// applies it. Nothing is stored unless every check passes.
     pub fn receive(&mut self, env: &Envelope, now_ms: i64) -> Result<Event> {
+        self.take(env, now_ms, false)
+    }
+
+    /// [`Core::receive`], or with `history` an envelope that another device of ours took when it
+    /// was new and now hands over: its sender is judged by the time it was signed (§7.2).
+    pub(crate) fn take(&mut self, env: &Envelope, now_ms: i64, history: bool) -> Result<Event> {
         let known: Option<i64> = self
             .store
             .db
@@ -1046,31 +1052,38 @@ impl Core {
             return self.receive_group(env, uid, epoch, now_ms);
         }
         // Revocations of the sender's root are checked inside open, once we know the root.
-        let opened = match env.open(&self.dev, now_ms, &[]) {
+        let clock = if history { env.hlc_ms.min(now_ms) } else { now_ms };
+        let opened = match env.open(&self.dev, clock, &[]) {
             // Own-device notes are also sealed to the account-sync key (§7.1), so a device that
             // its other devices don't know yet can still open them.
-            Err(veasna_proto::Error::NotForThisDevice) => env.open(&self.sync_keys(), now_ms, &[])?,
+            Err(veasna_proto::Error::NotForThisDevice) => env.open(&self.sync_keys(), clock, &[])?,
             r => r?,
         };
         let sender = opened.sender_cert.user_root_pub;
-        if !self.revocations(&sender)?.iter().all(|r| !r.revokes(&opened.sender_cert)) {
-            return Err(veasna_proto::Error::Revoked.into());
-        }
+        let lapsed = self.lapsed(&opened, now_ms, history)?;
         self.heard(&sender, opened.hlc_ms, now_ms)?;
         self.note_own_device(&opened.sender_cert, None, opened.hlc_ms.min(now_ms))?;
         let me = self.root();
-        let body = Body::parse(&opened.body_json);
+        let mut body = Body::parse(&opened.body_json);
         // ML-DSA attestations prove themselves (§2.4.1): take them before the pins are checked,
         // so a new device's own record can let it through.
-        if !self.is_blocked(&sender)? && self.take_pq_records(&opened.sender_cert, &body, now_ms)? {
+        if !self.is_blocked(&sender)? && self.take_pq_records(&opened.sender_cert, &body, clock, now_ms)? {
             self.store.db.execute(
                 "INSERT OR IGNORE INTO envelopes (env_id, conv, hlc_ms, json) VALUES (?1, ?2, ?3, ?4)",
                 params![env.id, &opened.conv_uid[..], opened.hlc_ms, env.to_json()],
             )?;
             return Ok(Event::Ignored);
         }
-        if !self.pq_gate(env, &opened, now_ms)? {
+        if !self.pq_gate(env, &opened, now_ms, history)? {
             return Ok(Event::Ignored);
+        }
+        if history {
+            // Settled long ago; the contact list comes from §7.1. They also carry certificates.
+            body.contact_request = None;
+            body.contact_accept = None;
+        }
+        if lapsed {
+            crate::history::keep_past_only(&mut body);
         }
         if tracing::enabled!(tracing::Level::TRACE) {
             // Field names only: never log what people wrote.
@@ -1141,7 +1154,11 @@ impl Core {
                 }
             }
         }
-        self.store_cert(&opened.sender_cert)?;
+        // An old message doesn't add a device: it may have been removed without our hearing of it.
+        // The devices of today come with the contacts (§7.1) and from the contact.
+        if !history || self.held_cert(&opened.sender_cert.device_sign_pub)?.is_some() {
+            self.store_cert(&opened.sender_cert)?;
+        }
         self.store.db.execute(
             "INSERT OR IGNORE INTO envelopes (env_id, conv, hlc_ms, json) VALUES (?1, ?2, ?3, ?4)",
             params![env.id, &opened.conv_uid[..], opened.hlc_ms, env.to_json()],

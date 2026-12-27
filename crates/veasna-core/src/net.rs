@@ -1353,7 +1353,7 @@ impl Node {
             };
             match msg {
                 Message::SyncWanted { envelopes } => {
-                    let (n, events) = self.core().take_history(&envelopes, now_ms());
+                    let (n, events) = self.core().take_history(&envelopes, peer, now_ms());
                     write_msg(&mut send, &Message::Ack { accepted: n }).await?;
                     self.history_events(n, events);
                 }
@@ -1410,7 +1410,7 @@ impl Node {
             (
                 hex::encode(c.cert().to_bytes()),
                 c.signed_relay_list().ok().flatten().unwrap_or_default(),
-                c.sync_offer(0).map_err(|e| NetError::Protocol(e.to_string()))?,
+                c.sync_offer_to(device, 0).map_err(|e| NetError::Protocol(e.to_string()))?,
             )
         };
         write_msg(
@@ -1449,7 +1449,7 @@ impl Node {
             Frame::Json(Message::SyncReply { envelopes, want }) => (envelopes, want),
             _ => return Err(NetError::Protocol("expected sync_reply".into())),
         };
-        let (got, events) = self.core().take_history(&envelopes, now_ms());
+        let (got, events) = self.core().take_history(&envelopes, &peer, now_ms());
         self.history_events(got, events);
         let give = self.core().sync_give(&want, &peer).map_err(|e| NetError::Protocol(e.to_string()))?;
         if !give.is_empty() {

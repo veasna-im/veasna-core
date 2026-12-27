@@ -1106,7 +1106,7 @@ impl Core {
         if g.left {
             return Ok(Event::Ignored);
         }
-        if !self.pq_gate(env, &opened, now_ms)? {
+        if !self.pq_gate(env, &opened, now_ms, false)? {
             return Ok(Event::Ignored);
         }
         self.store_cert(&opened.sender_cert)?;
