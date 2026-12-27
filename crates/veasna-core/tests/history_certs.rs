@@ -243,7 +243,7 @@ fn a_removed_devices_messages_count_until_its_removal() {
     assert!(has(&newer, &bob, "before"));
     assert_quiet(&mut newer, &mut phone, T0 + 14 * DAY_MS + 2 * HOUR);
     let devices = newer.devices_of(&bob.root(), T0 + 15 * DAY_MS).expect("devices");
-    assert_eq!(devices.len(), 1, "it doesn't bring the tablet back");
+    assert_eq!(devices.len(), 1, "an old message doesn't bring the tablet back");
 }
 
 #[test]
@@ -283,6 +283,7 @@ fn a_message_held_for_its_attestation_is_not_sent_again() {
     assert!(has(&phone, &bob, "never attested"));
     let gone = tablet.cert().device_sign_pub;
     bob.remove_own_device(&gone, T0 + 2 * DAY_MS).expect("remove");
+    carry(&mut bob, &mut phone, T0 + 2 * DAY_MS + 1);
     let now = T0 + 3 * DAY_MS;
     let mut laptop = linked(&phone, now);
     settle(&mut [&mut phone, &mut laptop, &mut bob], now + MINUTE);

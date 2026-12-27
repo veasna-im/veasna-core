@@ -1149,7 +1149,11 @@ impl Core {
                 }
             }
         }
-        self.store_cert(&opened.sender_cert)?;
+        // An old message doesn't add a device: it may have been removed without our hearing of it.
+        // The devices of today come with the contacts (§7.1) and from the contact.
+        if !history || self.held_cert(&opened.sender_cert.device_sign_pub)?.is_some() {
+            self.store_cert(&opened.sender_cert)?;
+        }
         self.store.db.execute(
             "INSERT OR IGNORE INTO envelopes (env_id, conv, hlc_ms, json) VALUES (?1, ?2, ?3, ?4)",
             params![env.id, &opened.conv_uid[..], opened.hlc_ms, env.to_json()],

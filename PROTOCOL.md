@@ -2198,6 +2198,9 @@ fetch_blobs {blobs: [{sha256_hex, file_key_hex, file_name}] ≤ 32}  →
   expired or removed device can't bring in a backdated message: a device refuses it live once the
   certificate has ended or it has heard of the removal, and only what it took then is history.
   An attestation (§2.4.1) in the history counts the same way.
+- **No new devices.** A certificate in the history may replace the one held for a device the
+  receiver knows. It MUST NOT add a device: that device may be long gone, and the receiver may not
+  have heard of its removal.
 - **Notes from such a device.** Of its notes, contact requests and answers, group invitations and
   replies, `device_caps` and `pq_key` have no effect: they speak for a device that no longer does.
 - **Refused envelopes.** A receiver remembers which envelopes it refused for good, or holds for an
