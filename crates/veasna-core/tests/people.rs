@@ -1,6 +1,6 @@
 //! Read marks and profiles between two accounts, carried by hand (PROTOCOL §4.5, §4.6).
 
-use veasna_core::{AvatarChange, Core, Event, Store};
+use veasna_core::{AvatarChange, Core, Error, Event, Store};
 
 const T0: i64 = 1_767_225_600_000;
 
@@ -100,6 +100,8 @@ fn profiles_carry_name_and_picture_to_approved_contacts() {
     carry(&mut a, &mut b, T0 + 61);
     assert!(b.person(&a.root(), T0 + 62).expect("p").avatar.is_none());
     assert!(a.set_profile("", AvatarChange::Keep, T0 + 70).is_err());
+    assert!(matches!(a.set_profile("Alice 🌸", AvatarChange::Keep, T0 + 70), Err(Error::EmojiInName)));
+    assert_eq!(a.name(), "Alice Sok");
     assert!(
         a.set_profile(
             "A",

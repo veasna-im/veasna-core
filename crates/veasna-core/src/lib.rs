@@ -21,10 +21,12 @@ mod names;
 pub mod nearby;
 pub mod net;
 mod own;
+mod own_name;
 mod people;
 mod pins;
 mod wallpaper;
 pub use names::{DirSettings, NameView};
+pub use own_name::check_own_name;
 pub use veasna_proto::body::resample_waveform;
 mod group_admin;
 mod groups;
@@ -340,12 +342,14 @@ impl Core {
 
     /// Creates a new account with a new root key and this device's keys.
     pub fn create(store: Store, name: &str, now_ms: i64) -> Result<Self> {
+        check_own_name(name, None)?;
         Self::init(store, RootKey::generate(), name, now_ms)
     }
 
     /// Restores an account from its 24 words. This device gets new device keys and a new
     /// certificate; the root (who you are) is the same.
     pub fn restore(store: Store, phrase: &str, name: &str, now_ms: i64) -> Result<Self> {
+        check_own_name(name, None)?;
         let seed = phrase_to_seed(phrase)?;
         Self::init(store, RootKey::from_seed(&seed), name, now_ms)
     }

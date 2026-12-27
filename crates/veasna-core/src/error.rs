@@ -22,6 +22,9 @@ pub enum Error {
     /// The person is blocked.
     #[error("blocked")]
     Blocked,
+    /// A name a person chose for themselves has emoji in it: ask for one without (PROTOCOL §4.6).
+    #[error("names can't contain emoji")]
+    EmojiInName,
     /// The input is not acceptable (empty text, too long, …).
     #[error("invalid input: {0}")]
     Invalid(&'static str),
