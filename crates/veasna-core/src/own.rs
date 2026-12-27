@@ -133,7 +133,9 @@ impl Core {
     /// one goes to the other own devices directly too, and to everyone again once a month
     /// (§2.2.1). Returns true when something was queued.
     pub fn announce_self(&mut self, now_ms: i64) -> Result<bool> {
-        let reminded = self.remind_own_notices(now_ms)?;
+        // First: whoever hears of our devices should know the removed ones (§4.7.1).
+        let told_removed = self.tell_removals(now_ms)?;
+        let reminded = self.remind_own_notices(now_ms)? || told_removed;
         let me = self.root();
         let mut told = self.told_map(META_TOLD)?;
         let mut people = self.approved_roots()?;
@@ -153,7 +155,6 @@ impl Core {
         if !own_due && untold.is_empty() {
             return Ok(reminded);
         }
-        let hlc = self.next_hlc(now_ms)?;
         let cert = self.cert().to_bytes();
         // §4.7: always the same envelope for this certificate, so nobody stores it twice.
         let issued = self.cert().issued_at_ms.max(1);
@@ -187,10 +188,6 @@ impl Core {
                     "INSERT OR IGNORE INTO outbox (env_id, device_sign, root, expires_at_ms) VALUES (?1, ?2, ?3, ?4)",
                     params![env.id, &d.device_sign_pub[..], &root[..], now_ms + ttl_ms],
                 )?;
-            }
-            // Someone who never heard of this device also needs to know which ones were removed.
-            if *root != me && !told.contains_key(&who) {
-                self.queue_own_notices(&tx, root, hlc, now_ms)?;
             }
             self.note_told(&mut told, who, now_ms);
         }
@@ -510,6 +507,9 @@ impl Core {
             } else {
                 Event::Ignored
             });
+        }
+        if let Some(list) = &body.revocations_hex {
+            return self.take_own_removals(list, from);
         }
         if let Some(pins) = &body.own_pins {
             return self.take_own_pins(pins, from, now_ms);

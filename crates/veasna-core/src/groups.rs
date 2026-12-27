@@ -220,6 +220,13 @@ pub(crate) fn parse_members(s: &str) -> Vec<PublicKey> {
         .collect()
 }
 
+/// A `group_devices` note takes revocations only up to this size, well inside the 64 KiB envelope.
+const MAX_DEVICES_JSON: usize = 44 * 1024;
+/// One revocation in it: 320 hex digits, quotes and a comma.
+const REVOCATION_JSON: usize = 323;
+/// The newest revocations of one member that others pass on.
+const MAX_MEMBER_REVOCATIONS: usize = 8;
+
 impl Core {
     pub(crate) fn group_row(&self, uid: &[u8; 32]) -> Result<Option<Row>> {
         Ok(self
@@ -698,7 +705,17 @@ impl Core {
                 root_hex: hex::encode(m),
                 certs_hex: certs.iter().take(16).map(|c| hex::encode(c.to_bytes())).collect(),
                 relays,
+                revocations_hex: Vec::new(),
             });
+        }
+        // Their removed devices too (§4.7.1), as far as the note has room: the rest comes from
+        // the member's own devices.
+        let used = serde_json::to_string(&out).map_or(usize::MAX, |j| j.len());
+        let mut room = MAX_DEVICES_JSON.saturating_sub(used) / REVOCATION_JSON;
+        for (m, entry) in members.iter().zip(&mut out) {
+            let revs = self.newest_notices(m, room.min(MAX_MEMBER_REVOCATIONS))?;
+            room -= revs.len();
+            entry.revocations_hex = revs.iter().map(|r| hex::encode(r.to_bytes())).collect();
         }
         Ok(GroupDevices { group_uid_hex: hex::encode(uid), members: out })
     }
@@ -716,6 +733,7 @@ impl Core {
         if !g.members.contains(&sender) || d.group_uid_hex != hex::encode(opened.conv_uid) {
             return Ok(Event::Ignored);
         }
+        let mut removed = false;
         for m in d.members.iter().take(MAX_MEMBERS * 4) {
             let Ok(root) = hex::decode(&m.root_hex).map_err(|_| ()).and_then(|b| key32(&b).map_err(|_| ()))
             else {
@@ -723,6 +741,14 @@ impl Core {
             };
             if !g.members.contains(&root) {
                 continue;
+            }
+            // Before the certificates: one of a removed device is refused.
+            for r in m.revocations_hex.iter().take(crate::removal::MAX_NOTICES) {
+                if let Some(rev) = crate::removal::parse_notice(r)
+                    && rev.user_root_pub == root
+                {
+                    removed |= self.take_notice(&rev)? && rev.revokes(self.cert());
+                }
             }
             let revs = self.revocations(&root)?;
             for c in m.certs_hex.iter().take(16) {
@@ -748,7 +774,7 @@ impl Core {
                 )?;
             }
         }
-        Ok(Event::Ignored)
+        Ok(if removed { Event::DeviceRemoved } else { Event::Ignored })
     }
 
     /// Relays a group member told us for a device.
@@ -778,7 +804,8 @@ impl Core {
         let me = self.cert().device_sign_pub;
         let devices: Vec<DeviceCert> =
             self.devices_of(root, now_ms)?.into_iter().filter(|c| c.device_sign_pub != me).collect();
-        self.hand_out_to(uid, root, json, ttl_ms, devices, now_ms)
+        self.hand_out_to(uid, root, json, ttl_ms, devices, now_ms)?;
+        Ok(())
     }
 
     /// [`Core::hand_out_one`] for these devices of the account.
@@ -790,7 +817,7 @@ impl Core {
         ttl_ms: i64,
         devices: Vec<DeviceCert>,
         now_ms: i64,
-    ) -> Result<()> {
+    ) -> Result<String> {
         let own = *root == self.root();
         let mut enc: Vec<PublicKey> = devices.iter().map(|c| c.device_enc_pub).collect();
         enc.push(self.cert().device_enc_pub);
@@ -820,7 +847,7 @@ impl Core {
         if own {
             self.store.db.execute("INSERT OR IGNORE INTO own_mail (env_id) VALUES (?1)", params![env.id])?;
         }
-        Ok(())
+        Ok(env.id)
     }
 
     /// Keeps an envelope we sent and queues it for each of `devices`.

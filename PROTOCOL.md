@@ -847,6 +847,7 @@ The body is JSON. Unknown fields MUST be ignored. Fields Lite v0.1 sends or read
 | `mailbox_helper` | §9.3 | note | Where my offline mail waits |
 | `net_hint` | object | note to own mailbox, own devices only | Same-LAN path (§7.3) |
 | `own_pins` | §7.4 | note to own mailbox, own devices only | Personal pins on all own devices |
+| `revocations_hex` | §4.7.1 | note to own mailbox, own devices only | Removed devices, for devices linked later |
 
 **Long text.** A text over 4,096 characters (Unicode scalar values) goes as several `message`
 envelopes in order, as Nokor IM sends it: each part is cut at the last line break within 4,096
@@ -973,11 +974,35 @@ A person removes a lost device from another device of the account. The format is
 - changes the key of every group it may change (§4.8.7). In a group where only an admin may, the
   app names the group, so the person can ask an admin.
 
-**Everyone else** keeps the revocation and MUST NOT send it on when it arrives. From then on
-nothing is sealed or sent to that device, its connections are refused, and envelopes it signs are
-refused. Two rules reach those who weren't there:
-- with its own certificate, a device sends a contact it announces itself to for the first time
-  (§4.7) the account's revocations, the 32 newest;
+**Everyone else** keeps the revocation. From then on nothing is sealed or sent to that device, its
+connections are refused, and envelopes it signs are refused. A revocation is never undone: a
+certificate that arrives later, with any `seq` or date, doesn't bring the device back.
+
+A device linked after the removal has to hear of it too. Each device keeps, per device, which
+revocations it has told it, and tells each device each one **once**:
+- **the account's other devices**: every revocation it holds, the 32 newest of each account, of its
+  own account, contacts and group members alike. They go in an own-device note (sealed and
+  addressed as in §7.1) with the field `revocations_hex` alone, at most 100 per note:
+  `"revocations_hex": ["160-byte revocation hex", …]`. A new device gets this note before the contact
+  snapshot (§7.1), so it knows the removals before it holds the contacts' devices;
+- **every device of an approved contact**, also one the contact linked later: the account's own
+  revocations, the 32 newest, each as a §4.7 announcement with `hlc_ms` = its `revoked_at_ms` (1 if
+  that is 0), so it is the same envelope from whichever device it comes;
+- **devices of group members who aren't contacts**: the same, in a `group_devices` note with only
+  the account's own entry (§4.8.6).
+
+A receiver MUST verify each revocation itself (§2.3): that an own device or a member passed it on
+proves nothing. It skips one that doesn't check out and keeps the rest. In a note from an own
+device it keeps one of any account, because the contact's entry may only come next.
+
+*Why it can't loop:* a revocation is told to a device once. One taken from an own device counts as
+told to that device, so nothing goes back. Contacts and group members are only ever told of the
+account's own. It goes again only when it expired before the device got it, at most once per
+delivery period (30 days).
+
+*Note:* an older app ignores `revocations_hex`, but does take the announcements.
+
+One more rule covers a device the others don't know yet:
 - a device leaves the revocations it holds that are 14 days old or more in its own relay mailbox,
   at most once in 14 days, for a device linked after the relay dropped them.
 
@@ -1170,6 +1195,9 @@ second kind-7 envelope (same addressing) whose body holds only `group_devices`:
 
 `certs_hex` are the device certificates the sender knows for that member (at most 16), and
 `relays` the relays to dial a device through (home relay first, at most 2, never IP addresses).
+An entry may also have `revocations_hex`, the member's revocations (§2.3): at most the 8 newest when
+passed on for someone else, 32 in a member's own entry, and only while the body stays under 44 KiB.
+A receiver keeps one that verifies and names that member's root, before it looks at the certificates.
 A receiver acts on it only when it holds the group and the sender is in its current member list.
 It keeps a certificate only when it verifies (§2.2) and names that member's root, and only for
 members in that list. Apps that don't know the field ignore it, as ImCloud does `group_routes`.
@@ -2848,6 +2876,7 @@ stays.
 | Sticker file | static WebP, one side 512 px, 256 KiB (§5.6) |
 | `group_invite` | one waiting per group; expires after 7 days (§4.8.8) |
 | `device_caps` | 16 names, 32 characters each (§4.8.10) |
+| Revocations per own-device note | 100, the 32 newest per account (§4.7.1) |
 | Items per `own_pins` note | 200, and the envelope under 64 KiB (§7.4) |
 | Items per `own_pins` snapshot answer | 2,000 (§7.4) |
 | Pins shown per conversation | 100, the newest by `(clock, dev)` (§7.4) |
@@ -2872,6 +2901,7 @@ HLC (§4.1) keeps a device's own envelopes in order even when its clock steps ba
 
 | Date | Change |
 |---|---|
+| 2026-12-27 | §4.7.1: a device linked after a removal hears of it. Each device tells every other own device the revocations it holds (own-device note, new optional field `revocations_hex`), and every device of a contact or group member its account's own ones, each once (§4.8.6 entries: new optional field `revocations_hex`). The receiver verifies each one. Optional fields; no version bump. |
 | 2026-12-27 | §7.2: history from an own device is judged by the time it was signed, so messages stay good after their certificate ends or their device is removed; refused envelopes are remembered. §2.3 points there. No format change. |
 | 2026-12-27 | §2.2.1 Renewing a certificate (new): when a device renews its own, who hears of it and how often. No format change. |
 | 2026-12-27 | §4.6 apps refuse emoji in a name their own user newly chooses; receivers go on accepting names that have them. No format change. |

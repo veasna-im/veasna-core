@@ -249,6 +249,9 @@ pub struct MemberDevices {
     /// Relays to dial them through, by device signing key hex: `[[device_hex, [relay url]]]`.
     #[serde(default)]
     pub relays: Vec<(String, Vec<String>)>,
+    /// 160-byte revocations (§2.3) of this member's removed devices, hex. Left out when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revocations_hex: Vec<String>,
 }
 
 /// What to seal into a group envelope (§4.8.3).

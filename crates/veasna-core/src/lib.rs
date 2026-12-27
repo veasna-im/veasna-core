@@ -2228,6 +2228,12 @@ impl Core {
 
     /// Gives up on what has waited too long. `now_ms` must be the real time.
     pub fn expire_outbox(&self, now_ms: i64) -> Result<()> {
+        // A device that never got a revocation wasn't told of it (§4.7.1).
+        self.store.db.execute(
+            "DELETE FROM revocation_told WHERE EXISTS (SELECT 1 FROM outbox o WHERE o.expires_at_ms < ?1
+             AND o.env_id = revocation_told.env_id AND o.device_sign = revocation_told.device)",
+            params![now_ms],
+        )?;
         self.store.db.execute("DELETE FROM outbox WHERE expires_at_ms < ?1", params![now_ms])?;
         Ok(())
     }
