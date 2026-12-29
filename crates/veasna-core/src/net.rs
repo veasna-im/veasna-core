@@ -968,7 +968,7 @@ impl Node {
         let mut events = Vec::new();
         // Messages from a contact that reached this device, for its delivery report (§4.5).
         let mut reached: Vec<(String, i64)> = Vec::new();
-        let wanted = {
+        let (wanted, again) = {
             let mut core = self.core();
             for env in envelopes.iter().take(frames::MAX_PUSH_ENVELOPES) {
                 match core.receive(env, now) {
@@ -996,8 +996,16 @@ impl Node {
                 .collect::<Vec<_>>();
             // A part someone is waiting to play comes first (§5.5).
             self.partials.order(&mut wanted);
-            wanted
+            let again = core.must_come_again(&cert.user_root_pub, &envelopes, now).unwrap_or(false);
+            (wanted, again)
         };
+        if again {
+            // No ack: the sender keeps all of it and tries later, or when we dial it after its accept.
+            for ev in events {
+                let _ = self.events.send(ev);
+            }
+            return Err(NetError::Protocol("before their accept, and not all of it can be kept".into()));
+        }
         write_msg(&mut send, &Message::Need { blobs: wanted.clone() }).await?;
         loop {
             match self.read_frame_with_progress(&mut recv).await? {
@@ -1129,8 +1137,17 @@ impl Node {
             tracing::debug!("start_pushes: {} device(s) due", due.len());
         }
         for mut out in due {
+            // Until a device has our accept, everything goes in one push behind it (`Core::due`), and
+            // nothing goes beside that push.
+            let accept = self.core().unconfirmed_accept(&out.device_sign_pub, now_ms()).ok().flatten();
             {
                 let mut busy = self.in_flight.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(id) = &accept
+                    && (busy.contains(&(out.device_sign_pub, id.clone()))
+                        || !out.envelopes.iter().any(|e| e.id == *id))
+                {
+                    continue;
+                }
                 out.envelopes.retain(|e| !busy.contains(&(out.device_sign_pub, e.id.clone())));
                 if out.envelopes.is_empty() {
                     continue;
@@ -1169,7 +1186,11 @@ impl Node {
                         }
                         Err(e) => {
                             tracing::debug!("push to {}: {e}", hex::encode(out.device_sign_pub));
-                            let _ = core.retry_later(&out.device_sign_pub, &ids, now_ms());
+                            let now = now_ms();
+                            let _ = core.retry_later(&out.device_sign_pub, &ids, now);
+                            if accept.is_some() {
+                                let _ = core.retry_rest_later(&out.device_sign_pub, now);
+                            }
                             Vec::new()
                         }
                     }
