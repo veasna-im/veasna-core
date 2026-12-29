@@ -2,6 +2,7 @@
 //! holds it, the keys missing here, and read marks. None of it sends anything. Afterwards this
 //! device makes itself known, once, to the devices of members who aren't contacts (§4.8.6).
 
+use crate::group_offers::{MAX_EPOCH, OFFERED, PROVED};
 use crate::groups::members_json;
 use crate::{Core, Error, Event, Result, key32};
 use rusqlite::{OptionalExtension, params};
@@ -9,36 +10,47 @@ use std::collections::BTreeSet;
 use veasna_proto::body::Body;
 use veasna_proto::envelope::DEFAULT_TTL_MS;
 use veasna_proto::group_admin::State;
-use veasna_proto::group_sync::{GroupPart, GroupState, MAX_GROUPS, MAX_STATE_JSON, StateFields};
+use veasna_proto::group_sync::{GroupPart, GroupState, MAX_GROUPS, MAX_STATE_JSON, StateFields, same_secret};
 use veasna_proto::identity::PublicKey;
 
 /// A state that is taken over: it replaces what is held.
-struct NewState {
-    epoch: u64,
-    state: State,
-    by: Option<PublicKey>,
-    before: Option<State>,
+pub(crate) struct NewState {
+    pub(crate) epoch: u64,
+    pub(crate) state: State,
+    pub(crate) by: Option<PublicKey>,
+    pub(crate) before: Option<State>,
     /// This device wasn't in the group before: members don't know it yet.
-    joined: bool,
+    pub(crate) joined: bool,
 }
 
 /// What a state brought.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Brought {
     changed: bool,
+    /// The state was taken over, not only keys.
+    state: bool,
     /// One of the revocations in it is for this device.
     removed: bool,
 }
 
 impl Core {
-    /// Takes the states, keys and read marks of a sync message from another own device; the caller
+    /// Takes the states, keys and read marks of a sync message from the own device `from`; the caller
     /// checked who it is. Says what changed.
-    pub(crate) fn take_group_part(&mut self, part: &GroupPart, now_ms: i64) -> Result<Vec<Event>> {
+    pub(crate) fn take_group_part(
+        &mut self,
+        part: &GroupPart,
+        from: &PublicKey,
+        now_ms: i64,
+    ) -> Result<Vec<Event>> {
         let mut changed = BTreeSet::new();
         for s in part.states.iter().take(MAX_GROUPS) {
-            match self.take_group_state(s, now_ms) {
+            match self.take_group_state(s, from, now_ms) {
                 Ok(b) if b.removed => return Ok(vec![Event::DeviceRemoved]),
                 Ok(b) if b.changed => {
+                    let uid = s.uid()?;
+                    if b.state && self.gave_our_key(&uid, s)? {
+                        self.note_shared(&uid, from)?;
+                    }
                     changed.insert(s.group_uid_hex.to_ascii_lowercase());
                 }
                 Ok(_) => {}
@@ -56,22 +68,31 @@ impl Core {
 
     /// One group. A state with a later epoch than the one held replaces it; for the same or an
     /// earlier epoch only missing keys are kept. After leaving, only an epoch above every one known
-    /// here brings the group back.
-    fn take_group_state(&mut self, s: &GroupState, now_ms: i64) -> Result<Brought> {
+    /// here brings the group back. From a device that isn't on the list all of it is kept apart (§7.2.4),
+    /// and what rests on such a device's word is replaced whatever its epoch.
+    fn take_group_state(&mut self, s: &GroupState, from: &PublicKey, now_ms: i64) -> Result<Brought> {
         if serde_json::to_string(s).map_or(true, |j| j.len() > MAX_STATE_JSON) {
             return Err(Error::Invalid("group state too large"));
         }
         let uid = s.uid()?;
+        if !self.is_group_device(from)? {
+            let (state, changed, removed) = self.take_offered_state(&uid, s, from, now_ms)?;
+            return Ok(Brought { changed, state, removed });
+        }
         let me = self.root();
-        let held = self.group_row(&uid)?;
+        let row = self.group_row(&uid)?;
+        let replaces = row.as_ref().is_some_and(|g| g.basis != PROVED);
+        let held = row.filter(|g| g.basis == PROVED);
         let live = held.as_ref().filter(|g| !g.left && g.members.contains(&me));
         let known = match (&held, live) {
             (_, Some(g)) => g.epoch,
             (Some(g), None) => g.epoch.max(self.highest_epoch(&uid)?),
             (None, None) => 0,
         };
-        let new = if s.epoch > known && i64::try_from(s.epoch).is_ok() {
-            self.new_state(&uid, s, live.is_none())?
+        let new = if s.epoch > known && s.epoch <= MAX_EPOCH {
+            let has_key = s.epoch_keys().iter().any(|(e, _)| *e == s.epoch)
+                || (!replaces && self.kept_key(&uid, s.epoch)?.is_some());
+            self.new_state(s, has_key, live.is_none())?
         } else {
             None
         };
@@ -82,23 +103,28 @@ impl Core {
         let mut removed = false;
         if let Some(n) = &new {
             // Before the state is stored: if the app stops in between, all of it comes again.
-            removed = self.keep_member_devices(&n.state.members, &s.devices, now_ms)?;
+            removed = self.keep_member_devices(&n.state.members, &s.devices, true, now_ms)?;
         }
         let keys: Vec<_> = s.epoch_keys().into_iter().filter(|(e, _)| *e <= up_to).collect();
         let fresh = self.store_handed(&uid, new.as_ref(), &keys, &s.names, now_ms)?;
         for epoch in &fresh {
             self.retry_waiting(&uid, *epoch, true, now_ms)?;
         }
-        Ok(Brought { changed: new.is_some() || !fresh.is_empty(), removed })
+        Ok(Brought { changed: new.is_some() || !fresh.is_empty(), state: new.is_some(), removed })
+    }
+
+    /// Whether `s` has the key of its epoch, and it is the one held here.
+    fn gave_our_key(&self, uid: &[u8; 32], s: &GroupState) -> Result<bool> {
+        let given = s.epoch_keys().into_iter().find(|(e, _)| *e == s.epoch);
+        let held = self.group_key(uid, s.epoch)?;
+        Ok(given.zip(held).is_some_and(|((_, k), held)| same_secret(&k, &held)))
     }
 
     /// The state in `s`, if it can be used here: well formed, with this account in it, and with the
-    /// key of its epoch.
-    fn new_state(&self, uid: &[u8; 32], s: &GroupState, joined: bool) -> Result<Option<NewState>> {
+    /// key of its epoch (`has_key`).
+    pub(crate) fn new_state(&self, s: &GroupState, has_key: bool, joined: bool) -> Result<Option<NewState>> {
         let Some(fields) = &s.state else { return Ok(None) };
         let state = fields.check()?;
-        let has_key =
-            s.epoch_keys().iter().any(|(e, _)| *e == s.epoch) || self.group_key(uid, s.epoch)?.is_some();
         if !state.members.contains(&self.root()) || !has_key {
             return Ok(None);
         }
@@ -108,8 +134,8 @@ impl Core {
     }
 
     /// Stores a state and keys from another own device at once, and says for which epochs a key is
-    /// new. A key held stays (§4.8.2 step 5).
-    fn store_handed(
+    /// new. A key held stays (§4.8.2 step 5), if it is proved.
+    pub(crate) fn store_handed(
         &self,
         uid: &[u8; 32],
         new: Option<&NewState>,
@@ -119,6 +145,9 @@ impl Core {
     ) -> Result<Vec<u64>> {
         let tx = self.store.db.unchecked_transaction()?;
         if let Some(n) = new {
+            if self.group_row(uid)?.is_some_and(|g| g.basis != PROVED) {
+                self.make_room(uid)?;
+            }
             tx.execute(
                 "INSERT OR IGNORE INTO groups (uid, title, epoch, members, created_ms, updated_ms)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
@@ -126,12 +155,10 @@ impl Core {
             )?;
             self.set_group_state(uid, n.epoch, &n.state, n.by, n.before.as_ref(), now_ms)?;
             tx.execute("UPDATE groups SET left = 0, removed = 0 WHERE uid = ?1", params![&uid[..]])?;
+            self.set_proved(uid)?;
+            // Someone never heard here isn't silent: that is counted from now (§4.8.7.1).
+            self.heard_from_now(&n.state.members, now_ms)?;
             for m in &n.state.members {
-                // Someone never heard here isn't silent: that is counted from now (§4.8.7.1).
-                tx.execute(
-                    "INSERT OR IGNORE INTO heard (root, hlc_ms) VALUES (?1, ?2)",
-                    params![&m[..], now_ms],
-                )?;
                 let hex = hex::encode(m);
                 if let Some((_, name)) = names.iter().find(|(root, _)| *root == hex) {
                     self.keep_group_name(m, name, false)?;
@@ -163,8 +190,11 @@ impl Core {
     pub(crate) fn tell_new_groups(&mut self, now_ms: i64) -> Result<usize> {
         let me = self.root();
         let groups: Vec<Vec<u8>> = {
-            let mut st = self.store.db.prepare("SELECT uid FROM groups WHERE handed = 1 AND left = 0")?;
-            let rows = st.query_map([], |r| r.get(0))?;
+            let mut st = self
+                .store
+                .db
+                .prepare("SELECT uid FROM groups WHERE handed = 1 AND left = 0 AND basis != ?1")?;
+            let rows = st.query_map(params![OFFERED], |r| r.get(0))?;
             rows.collect::<std::result::Result<_, _>>()?
         };
         if groups.is_empty() || self.removed()? {
@@ -174,7 +204,7 @@ impl Core {
         let mut sent = 0;
         for uid in groups {
             let uid = key32(&uid)?;
-            let Some(g) = self.group_row(&uid)?.filter(|g| g.members.contains(&me)) else { continue };
+            let Some(g) = self.acting_group(&uid)?.filter(|g| g.members.contains(&me)) else { continue };
             for m in g.members.iter().filter(|m| **m != me && !contacts.contains(m)) {
                 if self.is_blocked(m)? {
                     continue;
@@ -263,7 +293,9 @@ mod tests {
 
     fn take(c: &mut Core, s: GroupState) -> Vec<Event> {
         let part = GroupPart { states: vec![s], ..GroupPart::marker() };
-        c.take_group_part(&part, T0 + 10).expect("take")
+        // A device is always on its own list.
+        let from = c.cert().device_sign_pub;
+        c.take_group_part(&part, &from, T0 + 10).expect("take")
     }
 
     fn count(c: &Core, table: &str) -> i64 {
@@ -362,6 +394,26 @@ mod tests {
         assert_eq!(mark(&c, UID, T0), 1);
     }
 
+    /// A state counts as shared only with the key of its epoch, the one that is held here (§7.2.2). Only
+    /// a device that isn't on the list is noted.
+    #[test]
+    fn a_state_without_our_key_does_not_make_the_group_shared() {
+        for (given, shared) in [(Some(1), 1), (Some(8), 0), (None, 0)] {
+            let mut c = core();
+            let held = state(&c, "Trip", 2, 1);
+            assert_eq!(take(&mut c, held).len(), 1);
+            assert_eq!(count(&c, "group_shared"), 0, "on the list");
+            let mut s = state(&c, "Trip", 2, given.unwrap_or(1));
+            if given.is_none() {
+                s.keys.clear();
+            }
+            let part = GroupPart { states: vec![s], ..GroupPart::marker() };
+            c.take_group_part(&part, &[9; 32], T0 + 20).expect("take");
+            assert_eq!(title(&c), Some(("Trip".into(), 2)));
+            assert_eq!(count(&c, "group_shared"), shared, "{given:?}");
+        }
+    }
+
     /// A group with 1,200 keys arrives whole on another device: the newest 1,000 of them, and then
     /// nothing more is given.
     #[test]
@@ -369,6 +421,8 @@ mod tests {
         let mut a = core();
         let store = Store::open(":memory:", &[7; 32]).expect("store");
         let mut b = Core::restore(store, &a.phrase(), "Alice", T0).expect("restore");
+        b.store_cert(a.cert()).expect("store");
+        b.approve_for_groups(&[a.cert().device_sign_pub], T0 + 1).expect("approve");
         let s = state(&a, "Large", 1200, 1);
         take(&mut a, s);
         a.store
@@ -381,13 +435,16 @@ mod tests {
             .expect("keys");
         let mut rounds = 0;
         loop {
-            let (list, more) = b.group_list(T0 + 20).expect("list");
+            let (list, more) = b.group_list(&a.cert().device_sign_pub, T0 + 20).expect("list");
             let given = a.answer_list(&list, more, 12 << 20, T0 + 20).expect("answer");
             if given.part.states.is_empty() {
                 assert!(!given.part.more);
                 break;
             }
-            assert_eq!(b.take_group_part(&given.part, T0 + 20).expect("take").len(), 1);
+            assert_eq!(
+                b.take_group_part(&given.part, &a.cert().device_sign_pub, T0 + 20).expect("take").len(),
+                1
+            );
             rounds += 1;
             assert!(rounds < 10);
         }

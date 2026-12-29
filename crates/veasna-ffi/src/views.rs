@@ -490,6 +490,52 @@ pub struct WaitingDeviceView {
     pub asked: bool,
 }
 
+/// A device to ask about before something is sent in a group it gave.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct AskedDeviceView {
+    pub id: String,
+    /// What it calls itself; may be empty.
+    pub name: String,
+    /// As in [`DeviceView`].
+    pub kind: String,
+    /// When it was added to the account, or first heard of here.
+    pub added_ms: i64,
+    /// It was removed since: a yes counts for the groups that only it gave.
+    pub removed: bool,
+    /// The person said no before.
+    pub said_no: bool,
+}
+
+/// Why nothing can be sent in a group yet.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct GroupQuestionView {
+    pub devices: Vec<AskedDeviceView>,
+    /// The devices say different things about the group: say so.
+    pub disagree: bool,
+    /// They changed a group that others brought. Else the group came from them.
+    pub changed: bool,
+    /// Ask when the group is opened: something isn't shown until the answer. Else ask before the first
+    /// thing is sent. False once all of them got a no.
+    pub waits: bool,
+}
+
+impl GroupQuestionView {
+    pub(crate) fn of(
+        q: veasna_core::GroupQuestion,
+        names: &std::collections::BTreeMap<String, String>,
+    ) -> Self {
+        let devices = q.devices.into_iter().map(|d| AskedDeviceView {
+            name: names.get(&d.device_hex).cloned().unwrap_or(d.name),
+            id: d.device_hex,
+            kind: d.kind,
+            added_ms: d.added_ms,
+            removed: d.removed,
+            said_no: d.said_no,
+        });
+        Self { devices: devices.collect(), disagree: q.disagree, changed: q.changed, waits: q.waits }
+    }
+}
+
 /// What removing a device did.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct RemovedDevice {

@@ -136,7 +136,7 @@ impl Core {
                 continue;
             }
             let uid = crate::key32(&uid)?;
-            let Some(row) = self.group_row(&uid)?.filter(|g| !g.left) else { continue };
+            let Some(row) = self.acting_group(&uid)? else { continue };
             let note = self.member_devices(&uid, &[me], now_ms)?;
             let json = Body { group_devices: Some(note), ..Body::default() }.to_json();
             for m in row.members.iter().filter(|m| **m != me && !contacts.contains(m)) {

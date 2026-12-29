@@ -11,6 +11,8 @@
 //! Capability notes go at most once per group per epoch and per 24 hours, once per contact per
 //! change, and to the own mailbox every 6 hours.
 
+use crate::group_later::change_of;
+use crate::group_offers::OFFERED;
 use crate::groups::{Group, Proposal, Row, members_json, parse_members};
 use crate::{Core, Error, Event, Result, key32};
 use rand_core::{OsRng, RngCore};
@@ -84,6 +86,7 @@ impl Core {
             return Err(Error::Invalid("this group already has an admin"));
         }
         let (members, title) = (g.members.clone(), g.title.clone());
+        self.may_write(uid, &g)?;
         self.send_change(uid, &g, members, &title, Some(vec![me]), now_ms)?;
         self.group(uid)?.ok_or(Error::Invalid("group not stored"))
     }
@@ -116,6 +119,7 @@ impl Core {
             return Err(Error::Invalid("only the owner can remove an admin"));
         }
         let admins: Vec<PublicKey> = st.admins.iter().filter(|a| *a != who).copied().collect();
+        self.may_write(uid, &g)?;
         self.send_change(uid, &g, st.members.clone(), &st.title, Some(admins), now_ms)?;
         self.group(uid)?.ok_or(Error::Invalid("group not stored"))
     }
@@ -145,6 +149,7 @@ impl Core {
             owner: Some(*who),
             votes: &[],
         };
+        self.may_write(uid, &g)?;
         self.send_proposal(uid, &g, p, 0, now_ms)?;
         self.group(uid)?.ok_or(Error::Invalid("group not stored"))
     }
@@ -167,6 +172,7 @@ impl Core {
             owner: Some(me),
             votes: &[],
         };
+        self.may_write(uid, &g)?;
         self.send_proposal(uid, &g, p, 0, now_ms)?;
         self.group(uid)?.ok_or(Error::Invalid("group not stored"))
     }
@@ -228,7 +234,7 @@ impl Core {
         let mut n = 0;
         for uid in uids {
             let uid = key32(&uid)?;
-            let Some(g) = self.group_row(&uid)?.filter(|g| !g.left && g.members.contains(&me)) else {
+            let Some(g) = self.acting_group(&uid)?.filter(|g| g.members.contains(&me)) else {
                 continue;
             };
             let st = g.state().at(now_ms);
@@ -358,7 +364,7 @@ impl Core {
         now_ms: i64,
     ) -> Result<()> {
         let me = self.root();
-        let Some(g) = self.group_row(uid)?.filter(|g| !g.left && g.members.contains(&me)) else {
+        let Some(g) = self.acting_group(uid)?.filter(|g| g.members.contains(&me)) else {
             return Ok(());
         };
         let st = g.state().at(now_ms);
@@ -438,12 +444,13 @@ impl Core {
             .unwrap_or(0))
     }
 
-    /// A `group_event` was refused (§4.8.7): say so, and if we are an admin, plan one healing
-    /// rekey after our wait.
+    /// A `group_event` was refused (§4.8.7): say so, unless it rests on what an own device said that
+    /// doesn't count here (§7.2.4), and if we are an admin, plan one healing rekey after our wait.
     pub(crate) fn refused(
         &mut self,
         k: &EpochKey,
         sender: &PublicKey,
+        hlc_ms: i64,
         held: Option<&Row>,
         now_ms: i64,
     ) -> Result<()> {
@@ -454,20 +461,42 @@ impl Core {
             name,
             k.epoch
         );
-        let notice = format!("{name} is on an older app and can't change this group. Ask them to update.");
-        self.store
-            .db
-            .execute("UPDATE groups SET notice = ?2 WHERE uid = ?1", params![&k.group_uid[..], notice])?;
+        let offers = self.offers(&k.group_uid)?;
+        if !self.rests_on(&k.group_uid, &offers, &change_of(sender, hlc_ms, k))? {
+            let notice =
+                format!("{name} is on an older app and can't change this group. Ask them to update.");
+            self.store
+                .db
+                .execute("UPDATE groups SET notice = ?2 WHERE uid = ?1", params![&k.group_uid[..], notice])?;
+        }
+        match held.filter(|g| !g.left) {
+            Some(g) => self.plan_heal(&k.group_uid, g, k.epoch, now_ms),
+            None => Ok(()),
+        }
+    }
+
+    fn plan_heal(&self, uid: &[u8; 32], g: &Row, epoch: u64, now_ms: i64) -> Result<()> {
         let me = self.root();
-        let Some(g) = held.filter(|g| !g.left) else { return Ok(()) };
         let mut admins = g.current_admins();
         admins.sort();
-        if k.epoch > g.epoch
+        if epoch > g.epoch
             && let Some(rank) = admins.iter().position(|a| *a == me)
         {
             let place = self.own_place(now_ms)?;
-            self.schedule_heal(&k.group_uid, k.epoch, now_ms + heal_delay_ms(rank, place))?;
+            self.schedule_heal(uid, epoch, now_ms + heal_delay_ms(rank, place))?;
         }
+        Ok(())
+    }
+
+    /// Events that waited were judged, the last one for `epoch` (§7.2.4). If they were refused, one healing
+    /// rekey goes above all of them, and none in between.
+    pub(crate) fn heal_above(&self, uid: &[u8; 32], epoch: u64, now_ms: i64) -> Result<()> {
+        let Some(g) = self.group_row(uid)?.filter(|g| !g.left && g.epoch < epoch) else { return Ok(()) };
+        self.plan_heal(uid, &g, epoch, now_ms)?;
+        self.store.db.execute(
+            "UPDATE group_heals SET done = 1 WHERE uid = ?1 AND epoch < ?2 AND done = 0",
+            params![&uid[..], epoch as i64],
+        )?;
         Ok(())
     }
 
@@ -504,13 +533,17 @@ impl Core {
         let mut sent = 0;
         for (uid, epoch) in due {
             let uid = key32(&uid)?;
+            if let Some(g) = self.group_row(&uid)?.filter(Row::acts)
+                && self.may_write(&uid, &g).is_err()
+            {
+                continue; // It waits for the person's answer about a device (§7.2.4).
+            }
             self.store.db.execute(
                 "UPDATE group_heals SET done = 1 WHERE uid = ?1 AND epoch = ?2",
                 params![&uid[..], epoch],
             )?;
             let epoch = epoch as u64;
-            let Some(g) = self.group_row(&uid)?.filter(|g| !g.left && g.members.contains(&self.root()))
-            else {
+            let Some(g) = self.acting_group(&uid)?.filter(|g| g.members.contains(&self.root())) else {
                 continue;
             };
             if self.highest_epoch(&uid)? > epoch {
@@ -580,7 +613,12 @@ impl Core {
 
     /// A `group_removed` note (§4.8.9): from an admin of the epoch we hold, or from our own
     /// account, for a later epoch.
-    pub(crate) fn take_group_removed(&mut self, opened: &Opened, r: &GroupRemoved) -> Result<Event> {
+    pub(crate) fn take_group_removed(
+        &mut self,
+        opened: &Opened,
+        r: &GroupRemoved,
+        now_ms: i64,
+    ) -> Result<Event> {
         let uid = r.group()?;
         if uid != opened.conv_uid {
             return Ok(Event::Ignored);
@@ -588,10 +626,26 @@ impl Core {
         let sender = opened.sender_cert.user_root_pub;
         let me = self.root();
         let Some(g) = self.group_row(&uid)? else { return Ok(Event::Ignored) };
+        let removed = sender != me && !r.left;
+        let device = opened.sender_cert.device_sign_pub;
+        let apart = if sender == me { !self.is_group_device(&device)? } else { g.basis == OFFERED };
+        if apart {
+            // It counts for what those devices said who are in it with the sender (§7.2.4).
+            let says = |o: &crate::group_offers::Offer| {
+                if sender == me { o.giver == device } else { o.state.admins.contains(&sender) }
+            };
+            if !self.offers_ended(&uid, r.epoch, says, now_ms)? {
+                return Ok(Event::Ignored);
+            }
+            self.store.db.execute(
+                "UPDATE groups SET removed = ?2 WHERE uid = ?1 AND left = 1 AND basis = ?3",
+                params![&uid[..], removed, OFFERED],
+            )?;
+            return Ok(Event::GroupChanged { group_hex: hex::encode(uid) });
+        }
         if r.epoch <= g.epoch || (sender != me && !g.current_admins().contains(&sender)) {
             return Ok(Event::Ignored);
         }
-        let removed = sender != me && !r.left;
         self.store
             .db
             .execute("UPDATE groups SET left = 1, removed = ?2 WHERE uid = ?1", params![&uid[..], removed])?;
@@ -606,6 +660,7 @@ impl Core {
     pub fn invite_to_group(&mut self, uid: &[u8; 32], who: &PublicKey, now_ms: i64) -> Result<()> {
         let me = self.root();
         let g = self.group_row(uid)?.filter(|g| !g.left).ok_or(Error::NotAContact)?;
+        self.may_write(uid, &g)?;
         if !g.current_admins().contains(&me) {
             return Err(Error::Invalid("only an admin can invite"));
         }
@@ -760,7 +815,8 @@ impl Core {
                 r.get(0)
             })
             .optional()?;
-        if closed.is_some() || expires <= now_ms || self.is_group(&uid)? {
+        let held = self.is_group(&uid)? && self.group_row(&uid)?.is_some_and(|g| g.acts());
+        if closed.is_some() || expires <= now_ms || held {
             return Ok(Event::Ignored);
         }
         let members: Vec<PublicKey> = inv
@@ -821,7 +877,7 @@ impl Core {
         if !r.accept || dev != self.cert().device_sign_pub {
             return Ok(Event::Ignored);
         }
-        let Some(g) = self.group_row(&uid)?.filter(|g| !g.left) else { return Ok(Event::Ignored) };
+        let Some(g) = self.acting_group(&uid)? else { return Ok(Event::Ignored) };
         if !g.current_admins().contains(&me) || g.members.len() >= MAX_MEMBERS || g.members.contains(&sender)
         {
             return Ok(Event::Ignored);
@@ -851,7 +907,7 @@ impl Core {
                 "UPDATE group_invites_out SET tries = ?2, next_ms = ?3 WHERE invite_id = ?1",
                 params![&id[..], tries + 1, now_ms + invite_wait_ms(tries + 1)],
             )?;
-            let Some(g) = self.group_row(&uid)?.filter(|g| !g.left && !g.members.contains(&root)) else {
+            let Some(g) = self.acting_group(&uid)?.filter(|g| !g.members.contains(&root)) else {
                 continue;
             };
             if self.is_approved(&root)? {
@@ -992,7 +1048,7 @@ impl Core {
         };
         for (uid, epoch) in groups {
             let uid = key32(&uid)?;
-            if !self.is_group(&uid)? {
+            if self.acting_group(&uid)?.is_none() || !self.is_group(&uid)? {
                 continue;
             }
             let sent: Option<(i64, i64)> = self
@@ -1028,12 +1084,16 @@ impl Core {
     pub fn run_group_tasks(&mut self, now_ms: i64) -> Result<usize> {
         // First: nobody can be told anything once this certificate has ended (§2.2.1).
         let told = self.tell_groups_cert(now_ms)? + self.tell_new_groups(now_ms)?;
+        self.note_basis_time(now_ms)?;
+        self.settle_offers(now_ms)?;
+        self.refresh_shown(now_ms)?;
         self.open_waiting(now_ms)?;
+        let owed = self.run_owed_rekeys(now_ms)?;
         let a = self.run_heals(now_ms)?;
         let b = self.resend_invites(now_ms)?;
         let c = self.send_caps(now_ms)?;
         let d = self.run_succession(now_ms)?;
-        Ok(told + a + b + c + d)
+        Ok(told + owed + a + b + c + d)
     }
 }
 

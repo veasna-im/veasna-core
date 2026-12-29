@@ -26,7 +26,7 @@ const FIND: &str = "
     SELECT m.id, coalesce(c.root, g.uid), coalesce(c.name, g.title), g.uid IS NOT NULL
     FROM messages m
     LEFT JOIN contacts c ON c.conv = m.conv
-    LEFT JOIN groups g ON g.uid = m.conv AND c.root IS NULL
+    LEFT JOIN groups g ON g.uid = m.conv AND c.root IS NULL AND g.hidden = 0
     WHERE m.deleted = 0 AND (c.root IS NOT NULL OR g.uid IS NOT NULL)
       AND (instr(lower(m.text), ?1) > 0
         OR (instr(m.body, '\"file_name\"') > 0

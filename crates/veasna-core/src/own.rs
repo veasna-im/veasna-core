@@ -120,6 +120,12 @@ impl Core {
         Ok(out)
     }
 
+    /// What another own device calls itself and what it is, also after it was removed.
+    pub(crate) fn own_label(&self, device: &PublicKey) -> (String, String) {
+        let seen = self.seen(device);
+        (seen.name, kind_of(&seen.app).to_string())
+    }
+
     fn seen(&self, device: &PublicKey) -> Seen {
         let raw = self.store.meta(&format!("own_seen:{}", hex::encode(device))).ok().flatten();
         raw.and_then(|j| serde_json::from_slice(&j).ok()).unwrap_or_default()
@@ -603,7 +609,9 @@ impl Core {
             return self.take_group_reads(reads, from, now_ms);
         }
         if let Some(list) = &body.group_approvals {
-            return self.take_approval_note(list, from, now_ms);
+            let event = self.take_approval_note(list, from, now_ms)?;
+            self.settle_offers(now_ms)?;
+            return Ok(event);
         }
         if (body.relay_admin_share.is_some() || body.relay_admin_done.is_some())
             && self.take_relay_admin_note(body, from, now_ms)?

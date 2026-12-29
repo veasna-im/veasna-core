@@ -1114,7 +1114,8 @@ bytes (§4.4), so order doesn't matter to them.
 2. Ignore it unless your own root key is in `member_root_pubs_hex`.
 3. For a group without `cloud_chat_id`, ignore it unless the sender is an approved contact or your own
    account. If you hold the group, a root in the member list of the epoch you hold may also send,
-   contact or not. ImCloud checks only the contact.
+   contact or not. ImCloud checks only the contact. From one of your own devices that isn't on this
+   device's list, §7.2.4 applies. An `epoch` above 2^62 is refused.
 4. Apply §4.8.7. It says whether to refuse the whole event.
 5. Keep the key **for that epoch**, and keep every older epoch's key, so older messages still open.
 6. If `epoch` is above the newest one held, make it current: take its member list, its admins
@@ -2318,7 +2319,7 @@ that is on our list (§7.2.3). `wait`, `approvals` and `name` are explained ther
 groups = {v: 1, list?: [entry], states?: [state], ask?: [entry], reads?: [{group_uid_hex, read_ms}], more?: true,
           wait?: true, approvals?: [approval], name?}
 entry  = {group_uid_hex, epoch, left?: true, keys?: [[first, last]], ids?: [env id], hlcs?: [hlc_ms],
-          skip?: [env id], from_ms?, read_ms?}
+          skip?: [env id], from_ms?, read_ms?, key_proof?}
 state  = {group_uid_hex, epoch, state?: fields, by_hex?, before?: fields, keys?: [[epoch, key hex]],
           devices?: [member], names?: [[root hex, name]]}
 fields = {title, members_hex, order_hex, admins_hex, owner_hex?, prev_owner_hex?, succeeded_ms?}
@@ -2330,6 +2331,18 @@ fields = {title, members_hex, order_hex, admins_hex, owner_hex?, prev_owner_hex?
   list is complete for messages later than `from_ms` (absent: complete). `skip` names messages it
   refused or that wait for their key: they aren't sent to it, and it can't give them. `read_ms` is how
   far the person has read. A group the account left has only `epoch` and `left`.
+- **`key_proof`** (only in `list`, 32 bytes as hex) shows that the sender holds the key of the entry's
+  `epoch`, without giving it away:
+
+  ```
+  key_proof = HKDF-SHA256(salt = "veasna-group-key-proof-v1", ikm = the group key of epoch,
+                          info = root ‖ group_uid ‖ u64(epoch) ‖ from ‖ to) → 32
+  ```
+
+  `root` is the account's root key; `from` and `to` are the signing keys of the device that sends the list and
+  of the one it goes to, so it says nothing for another pair of devices. The receiver works it out with the key
+  it holds itself and MUST compare in constant time. `epoch` and `keys` alone are only what the sender says. A
+  device that holds the key SHOULD send it. The only use is §7.2.2. Vector: `group_key_proof`.
 - **The answer** (in `sync_reply`) holds only what the list leaves out: `states`, group messages in
   `envelopes`, and later read marks in `reads`. `ask` names the groups whose state or keys the answering
   device lacks itself, with the epoch and `keys` it holds (`epoch` 0: it doesn't know the group), and
@@ -2386,12 +2399,30 @@ own-device note (§7.1) with this field alone (§4.5):
 `read_ms` is the `hlc_ms` of the newest message read. Vector: `group_reads`.
 
 - **Sealing:** as in §7.1, but only to the known devices of the account that are on the sender's list
-  (§7.2.3), **not** to the account-sync key. It expires after 30 days, and goes directly to each of them and to
-  the own relay mailbox. A device takes it only from one it takes groups from.
-- **Sending:** only reading on this device makes a note, never taking a mark. At most one note goes out
-  per 10 seconds, with only the latest mark of each group; the first goes at once. What doesn't fit
-  (§11) goes in the next one. A mark counts as sent once its note is queued. Nothing answers a note, and it
-  isn't sent again because no answer came.
+  (§7.2.3) or approved the sender (next point), **not** to the account-sync key. It expires after 30 days, and
+  goes directly to each of them and to the own relay mailbox. A device takes it only from one it takes groups
+  from.
+- **A device that approved the sender** and isn't on the sender's list gets marks too, so that one tap is
+  enough. The sender MUST hold its approval of this device (§7.2.3) with a valid signature, and neither of the
+  two may be removed; a missing `wait` alone isn't an approval. It gets only the marks of groups whose key it
+  was seen to hold. The account is a member of the group in the state the sender holds, and one of these
+  happened:
+  - the sender took the group's state from that device (§7.2.1), that state came with the key of its epoch,
+    and it is the key the sender holds for that epoch, or
+  - that device listed the group (§7.2.1) without `left`, with exactly the `epoch` of the state the sender
+    held then, and with a `key_proof` that is right for the key the sender holds for it.
+
+  This proves that the device holds the key of the epoch the group had at that time, and nothing more. Naming a
+  group, its epoch or its messages isn't enough, and an entry without `key_proof` changes nothing. It counts
+  until the sender leaves the group or that device lists it as `left`. It puts nobody on a list and changes
+  nothing else in §7.2.3. Once the device is on the sender's list, it gets marks as the others there do.
+- **Sending:** only reading on this device makes a note, never taking a mark. At most one round of notes goes
+  out per 10 seconds, with only the latest mark of each group; the first goes at once. Devices that are to
+  hear the same share one note. The others get one of their own, sealed only to them, so that nobody learns
+  the id of a group that isn't meant for them. What doesn't fit (§11) goes in the next round. A mark counts as
+  sent to a device once its note is queued. One that was set before a device approved the sender, or before it
+  was seen to hold the group's key, goes to that device afterwards; until then nothing is sent. Nothing answers a
+  note, and it isn't sent again because no answer came.
 - **Taking:** a mark only moves forward; an equal or earlier one changes nothing. A mark for a group not
   known here, or more than 10 minutes ahead of the receiver's clock (§12), is ignored. Messages newer than
   the mark stay unread.
@@ -2399,7 +2430,8 @@ own-device note (§7.1) with this field alone (§4.5):
   later, the mark names the newest one that isn't, and the rest follows when its time has come. A message
   dated more than 10 minutes ahead is neither marked read nor counted as unread until then.
 - **A missed note:** the first device to fetch a note from the own mailbox clears it there (§9.2), so another
-  one can miss it. The marks in the group lists (§7.2.1) make up for that.
+  one can miss it. The marks in the group lists (§7.2.1) make up for that between devices that are on each
+  other's list; for another one, the next mark of that group does.
 - The note is never part of the history that is handed on. Apps that don't know the field ignore it.
 
 #### 7.2.3 Which own devices get groups
@@ -2446,14 +2478,16 @@ linked by the sender takes those. Vector: `group_approvals`.
   list. This makes up for a missed note.
 - **`wait`** (in `sync_offer` and `sync_reply`): the receiver isn't on the sender's list, so it gets nothing
   about groups in the sync: no list, state, key, id, message, file or read mark. Without `wait` it is. A
-  device whose groups wait everywhere can tell the person so.
+  device whose groups wait everywhere can tell the person so. If the receiver approved the sender, it still
+  gets notes with read marks of the groups whose key it holds (§7.2.2).
 - **`name`** is what the sender calls itself, at most 64 characters, for the list of devices. It proves
   nothing.
 - **Files.** `fetch_blobs` from a device that isn't on the list is answered only with files of 1:1 chats. A
   device that asks one that isn't on its own list for a group's file leaves `file_key_hex` and `file_name`
   empty.
 - **Taking.** A device takes groups and read marks only from a device on its list. One set up from the 24
-  words loads its groups from the account's other devices until it has a list of its own. Until then it
+  words loads its groups from the account's other devices until it has a list of its own, and keeps them
+  as §7.2.4 says. Until then it
   answers a `list` only with `ask` and `want`, which name no group, epoch or message that isn't in the list.
 - **A new device's own list.** One linked by §8 starts with the device that linked it (`by_hex` in the
   grant), and adds those whose approvals that one passes on. One set up from the 24 words starts with nobody
@@ -2472,6 +2506,105 @@ linked by the sender takes those. Vector: `group_approvals`.
 **Older apps** ignore the new fields. One that doesn't know `groups` at all gets nothing about groups and
 goes on with contacts and 1:1 history. One that links a device without `by_hex` leaves the new device's list
 empty. That one loads its groups like a device set up from the 24 words, and asks after 24 hours.
+
+#### 7.2.4 Groups from an own device that isn't on the list
+
+This says what a device N does with a group that another device of its account gave it, in a sync (§7.2.1)
+or with a `group_event` (§4.8.2), while that device isn't on N's list. Nothing here is sent: there is no
+new field.
+
+**Proved.** The state of a group is proved on N when one of these is true:
+
+- it came with a `group_event` signed by a device of an approved contact who is a member in it, or of a
+  member of a state that is already proved;
+- the device that gave it is on N's list;
+- N made the change itself. In a group whose only member is this account it can always do so.
+
+That a message opened with a key proves nothing about the state. Nor does an event of someone whom only a
+state that isn't proved names: it is refused, as for a group that isn't held (§4.8.2).
+
+**Kept apart.** A state, or a key, from an own device that isn't on the list is kept for each group and
+device by itself: epoch, key, people, roles, title, names and relays. That goes for a sync and for a
+`group_event`, also when the group is proved, and for its leaving too. An event is judged (§4.8.7) against
+what that device said before, or against the state N holds if that is further. A later epoch from the same
+device replaces what that device said before. It never replaces a proved state or takes the place of a proved
+key, and a proved state replaces what was shown until then, **whatever the epochs**. Certificates and
+revocations in it are checked as always (§4.8.6) and kept.
+
+N keeps what at most 8 devices say about one group. Devices with a no and removed ones don't count. When there
+is no place left, what the oldest device without an answer said is dropped; that device is heard again when a
+place is free.
+
+**Reading** works at once, with files and search. N shows what one of the devices says. For a message it
+tries the key of its epoch from each of them, with the people that device named. A message that none of the
+keys opens, or whose sender none of them named, waits (§4.8.3), and is tried again when a key or the people
+change. In a proved group N tries the proved key first, then the keys kept apart for that epoch, also those of
+a device with a no or a removed one. Those open only what a member of the proved state wrote; the rest waits.
+
+**Sending.** While a group isn't proved, or a later state waits (below), N sends nothing in it or because of
+it: no message, edit, reaction, invite, key, vote, succession step, `device_caps` or `group_devices`. It
+doesn't give a group that isn't proved to another device either. A new key that is due after a removal
+(§4.7.1) is made once the group is proved, before the first message. Read marks go as §7.2.2 says, as long as
+all devices that gave the group agree on its epoch and key.
+
+**A later state that waits.** When a group is proved with an epoch below the one that an own device not on
+the list gave, N holds and shows the proved one, and sends nothing in the group until the question about
+that device is answered. Revocations still go to the members (§4.8.6), and a removal on N (§4.7.1) still
+gives the group a new key at once, from the proved state. No new key of a group goes to an own device that is
+being asked about there, or that got a no in any group; the account sync key is then left out as well. After a
+no that lasts, also when that device is removed, and it holds on N only, where the no was given. An approval
+(§7.2.3) that counts on N ends it, whichever device gave it. When such a device comes on the list later, each
+group whose key it missed gets one new key: N waits by its place in the account as for a healing rekey
+(§4.8.7), and sends none when a later key came. If the later state is taken afterwards, its group gets a new
+key once too, before the first message.
+
+A member who holds a later epoch keeps the new key for its epoch (§4.8.2) and sends nothing back. A member who
+already holds another key for that same epoch keeps the one they have. They can't open what N writes until a
+member makes the next change; N can open what they write with the key kept apart.
+
+When the `group_event` for the epoch of the waiting state arrives from a member and leads to the same people,
+roles, title and key, the question is over, and the group gets one new key. It is over as well when a member's
+later event is taken.
+
+**What members change meanwhile.** While what an own device said waits, a member's `group_event` may rest on
+it: it doesn't fit the state N holds, or comes from someone who isn't a member there, but it fits (§4.8.7) what
+that device said, or what other such events made of it. N keeps the event for up to 30 days, at most 8 from
+one member for a group, 32 for a group and 128 in all; those for the lowest epochs go first. It says nothing about it and plans no healing
+key. After the answer, or when the group is proved another way, N takes the events again in the order of
+their epochs, as if they had just arrived, before it makes a new key itself. One that doesn't fit then either
+is refused, and one healing rekey goes above the highest of those that were (§4.8.7).
+
+**Epoch numbers.** N never uses an epoch number again that it has handed out for a group, whichever state it
+holds afterwards. Its next change goes above that number and above every epoch whose key it holds with the
+group.
+
+**The question (apps).** When the person first does something in such a group that would send, the app asks
+about each device that gave it whether it is theirs, and says so when the devices don't agree: another key
+for one epoch, or other people or roles. When something isn't shown until the answer, a later state or an event
+that a member made since, the app asks already when the group is opened. The question never stands in the way
+of reading.
+
+- *Yes* puts the device on N's list, as an approval (§7.2.3), and all groups it gave are proved from then
+  on. The device doesn't have to be reachable, and its certificate may have ended. One that was removed isn't
+  put on the list; the yes then counts for the groups that only it gave.
+- *No* sends nothing. The app offers to remove the device (§4.7.1). A proved group goes on with the proved
+  state, whatever that device says later. One that isn't proved can still be read, and nothing is sent in it
+  until it is. The person can still say yes later. Removing a device counts as a no.
+
+A group that is closed for writing after a no can be left on N alone. Nothing is sent, and the group isn't
+listed any more. It is shown again after a yes, or when a member's event brings it. The same goes for a group
+that N left before, when an own device that isn't on the list gives it again.
+
+There is one question per device, not per group. The answer also ends the question about older group messages
+(§7.2.3) for that device, and an approval there answers this one.
+
+**A linked device** (§8) has the device that linked it on its list from the start. A `group_event` from
+another own device is kept apart until the approvals from that one arrive.
+
+**Groups held before.** When Lite is updated to the first version with this section on a device that was
+set up from the 24 words, its groups stay as they are, and it goes on writing in them. If no stored
+`group_event` of another member shows the same epoch, key and people, the first proved state replaces what it
+holds, whatever the epochs. On other devices all groups count as proved.
 
 ### 7.3 Same-LAN direct path between own devices
 
@@ -3113,8 +3246,11 @@ stays.
 | Groups in a sync | 500; ids of 4,000 messages per group and 16,000 in all; 4 MiB of envelopes and state per group in one answer (§7.2.1) |
 | A group's state in a sync | 64 KiB; keys of the newest 1,000 epochs (§7.2.1) |
 | Group messages waiting for their key | 2,000 and 8 MiB per group, 8,000 and 32 MiB in all, 30 days; 200 and 4 MiB per device of a stranger (§4.8.3) |
-| Groups per `group_reads` note | 200, and the envelope under 64 KiB; one note per 10 seconds (§7.2.2) |
+| Groups per `group_reads` note | 200, and the envelope under 64 KiB; one round of notes per 10 seconds (§7.2.2) |
 | Approvals for groups | 32 per `group_approvals` note, 100 in one message of a sync (§7.2.3) |
+| Own devices whose word about one group is kept apart | 8 (§7.2.4) |
+| Members' events that wait for an answer about an own device | 8 per member and group, 32 per group, 128 in all, 128 KiB each, for 30 days (§7.2.4) |
+| Highest group epoch | 2^62 (§4.8.2) |
 | Own devices that wait for groups | the 100 newest; one question in 24 hours (§7.2.3) |
 | Revocations per own-device note | 100, the 32 newest per account (§4.7.1) |
 | Items per `own_pins` note | 200, and the envelope under 64 KiB (§7.4) |
@@ -3141,6 +3277,8 @@ HLC (§4.1) keeps a device's own envelopes in order even when its clock steps ba
 
 | Date | Change |
 |---|---|
+| 2026-12-29 | §7.2.4 Groups from an own device that isn't on the list (new): they are kept apart and can be read at once. Before the first thing is sent in one, the app asks whether that device is the person's. §4.8.2: an epoch above 2^62 is refused. No format change. |
+| 2026-12-29 | §7.2.2 and §7.2.3: a device also sends its read marks to an own device that approved it and isn't on its list, only for groups whose key that device was seen to hold. §7.2.1: a list entry has a new optional `key_proof`. Older apps ignore it. |
 | 2026-12-29 | §3.3 and §6.2: mail that comes before a `contact_accept` waits for it, and a sender puts its accept first. No format change. |
 | 2026-12-29 | §4.5: edits, deletes and reactions count in any order. §7.1: a newly linked device keeps mail that comes before its contacts. No format change. |
 | 2026-12-29 | §7.2.3 Which own devices get groups (new): a device linked with an approval gets the groups at once from the device that approved it, and from another one as soon as each of the two is on the other's list; one set up from the 24 words after a tap on a device already in use. Devices already known at the update are on the list without a tap. New optional field `group_approvals` in own-device notes; `wait`, `approvals` and `name` in `groups` (§7.2.1); `by_hex` in the link grant (§8). §7.2.2: read marks go only to devices on the list. Older apps ignore the fields; no version bump. |

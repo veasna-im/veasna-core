@@ -712,6 +712,15 @@ def group_approval_vectors(T0, a_root, a_sign):
         separators=(",", ":"))}
 
 
+# §7.2.1: the proof in a list entry that the sender holds the group's key
+def group_key_proof_vector(a_root, a_sign):
+    """From alice's device 1 to her device 2 (sign seed 04 x 32), for the key 66 x 32 of epoch 3."""
+    key, uid, epoch = b"\x66" * 32, b"\x33" * 32, 3
+    info = ed_pub(a_root) + uid + ube8(epoch) + ed_pub(a_sign) + ed_pub(b"\x04" * 32)
+    return {"group_key_hex": key.hex(), "entry": {"group_uid_hex": uid.hex(), "epoch": epoch,
+            "key_proof": hkdf(b"veasna-group-key-proof-v1", key, info).hex()}}
+
+
 # §7.4: own-device pins
 def own_pins_vectors(T0, a_root, a_sign, a_cert, b_root, b_sign, b_cert):
     """Notes from alice's device 1 to her device 2 (sign 04 x 32, enc 05 x 32), applied in order."""
@@ -1100,6 +1109,7 @@ def main():
         "group_reads": {"body_json": json.dumps({"p2p_only": True, "group_reads": [
             {"group_uid_hex": "33" * 32, "read_ms": T0}]}, separators=(",", ":"))},
         "group_approvals": group_approval_vectors(T0, a_root, a_sign),
+        "group_key_proof": group_key_proof_vector(a_root, a_sign),
         "own_pins": own_pins_vectors(T0, a_root, a_sign, a_cert, b_root, b_sign, b_cert),
         "mldsa": mldsa_vectors(T0, a_root, a_sign, a_cert, sig_input, rl_seed,
                                b"imcloud-relay-list-v1\0" + list_str.encode()),

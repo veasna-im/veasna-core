@@ -37,6 +37,8 @@ mod group_admin;
 mod group_approve;
 mod group_ask;
 mod group_give;
+mod group_later;
+mod group_offers;
 mod group_reads;
 mod group_take;
 mod group_wait;
@@ -57,6 +59,7 @@ mod store;
 mod voice;
 pub use group_admin::GroupInviteView;
 pub use group_ask::WaitingDevice;
+pub use group_offers::{AskedDevice, GroupQuestion};
 pub use groups::{Group, GroupMember};
 pub use pq::PqStatus;
 
@@ -72,7 +75,7 @@ pub use search::SearchHit;
 pub use send_file::send_file_from;
 pub use store::Store;
 
-use group_wait::{How, Route};
+use group_wait::{Got, How, Route};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
@@ -461,6 +464,7 @@ impl Core {
         let pq_sign = veasna_proto::mldsa::MlDsaKey::device(&dev);
         let core = Self { store, root, dev, cert, name: name.into(), pq_sign, late: Vec::new() };
         core.store_cert(&core.cert)?;
+        core.no_groups_before()?;
         core.pin_own_pq_root()?;
         Ok(core)
     }
@@ -479,6 +483,7 @@ impl Core {
         let core = Self { store, root, dev, cert, name, pq_sign, late: Vec::new() };
         core.pin_own_pq_root()?;
         core.first_group_list()?;
+        core.first_basis()?;
         Ok(core)
     }
 
@@ -1056,9 +1061,10 @@ impl Core {
             .optional()?)
     }
 
+    /// Whether this device may send there: to an approved contact, or in a group (§7.2.4).
     fn require_approved(&self, root: &PublicKey) -> Result<()> {
-        if self.is_group(root)? {
-            return Ok(());
+        if let Some(g) = self.group_row(root)?.filter(|g| !g.left && g.members.contains(&self.root())) {
+            return self.may_write(root, &g);
         }
         match self.contact_state(root)? {
             Some(ContactState::Approved) => Ok(()),
@@ -1106,7 +1112,13 @@ impl Core {
                 return Ok(Event::Ignored);
             }
             let how = if history { How::History } else { How::Live };
-            return self.receive_group(env, uid, epoch, how, now_ms);
+            return match self.receive_group(env, uid, epoch, how, now_ms)? {
+                Got::Taken(event) => Ok(event),
+                Got::Waits => {
+                    self.keep_waiting(env, &uid, epoch, route, now_ms)?;
+                    Ok(Event::Ignored)
+                }
+            };
         }
         // Revocations of the sender's root are checked inside open, once we know the root.
         let clock = if history { env.hlc_ms.min(now_ms) } else { now_ms };
@@ -1156,6 +1168,9 @@ impl Core {
                 return Err(Error::NotAllowed);
             }
             let out = if let Some(ev) = &body.group_event {
+                if self.event_waits(env, &opened, ev, now_ms)? {
+                    return Ok(Event::Ignored);
+                }
                 match self.take_group_event(&opened, ev, now_ms) {
                     Err(Error::NotAllowed)
                         if (self.contact_state(&sender)?.is_none() || self.is_asked(&sender)?)
@@ -1173,7 +1188,7 @@ impl Core {
             } else if let Some(d) = &body.group_devices {
                 self.take_group_devices(&opened, d, now_ms)?
             } else if let Some(r) = &body.group_removed {
-                self.take_group_removed(&opened, r)?
+                self.take_group_removed(&opened, r, now_ms)?
             } else {
                 return Ok(Event::Ignored);
             };

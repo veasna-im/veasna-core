@@ -71,7 +71,7 @@ impl Core {
         let mut round = SyncRound { change: self.group_changes()?, ..SyncRound::default() };
         let mut groups = self.group_marker(device)?;
         if !groups.wait && self.is_own_device(device, now_ms)? && self.group_round_due(device, now_ms)? {
-            match self.group_list(now_ms) {
+            match self.group_list(device, now_ms) {
                 Ok((list, more)) => {
                     groups.list = Some(list);
                     groups.more = more;
@@ -108,11 +108,13 @@ impl Core {
         let mut part = self.group_marker(device)?;
         if !part.wait {
             self.take_passed_approvals(&theirs.approvals, device, now_ms)?;
+            self.settle_offers(now_ms)?;
         }
         if let Some(list) = &theirs.list {
             if !part.wait {
                 part.approvals = self.approvals_for(device)?;
             }
+            self.note_shared_list(list, device)?;
             let room = MAX_REPLY_BYTES.saturating_sub(bytes);
             match self.answer_groups(list, theirs.more, peer, room, now_ms) {
                 Ok((read, given)) => {
@@ -147,7 +149,7 @@ impl Core {
         let given = if self.is_group_device(&peer.device_sign_pub)? {
             self.answer_list(list, more, room, now_ms)?
         } else {
-            self.only_ask(list)?
+            self.only_ask(list, &peer.device_sign_pub)?
         };
         Ok((read, given))
     }
@@ -173,6 +175,7 @@ impl Core {
             self.note_device_name(peer, &theirs.name)?;
             if gives {
                 self.take_passed_approvals(&theirs.approvals, device, now_ms)?;
+                self.settle_offers(now_ms)?;
             }
         }
         round.met = news && gives && !round.listed;
@@ -315,7 +318,7 @@ impl Core {
             return Ok(SyncTaken { count, events, group_events: Vec::new() });
         }
         let group_events = match groups {
-            Some(part) => self.take_group_part(part, now_ms)?,
+            Some(part) => self.take_group_part(part, &peer.device_sign_pub, now_ms)?,
             None => Vec::new(),
         };
         let (count, events) = self.take_history(envelopes, peer, now_ms);

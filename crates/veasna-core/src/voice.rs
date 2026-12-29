@@ -61,7 +61,9 @@ impl Core {
     /// the contact and our other devices with a `voice_played` note. Returns false when there was
     /// nothing to do (already played, our own message, or not a voice message).
     pub fn mark_played(&mut self, with: &PublicKey, message_id: i64, now_ms: i64) -> Result<bool> {
-        self.require_approved(with)?;
+        if !self.is_group(with)? {
+            self.require_approved(with)?;
+        }
         let Some(m) = self.message(message_id)? else { return Ok(false) };
         let conv = self.conv_of(with)?;
         if m.outgoing || m.listened || m.voice.is_none() {

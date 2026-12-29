@@ -3,7 +3,7 @@
 //! a restart asks nothing again. Nothing here is ever sent.
 
 use crate::group_approve::META_SINCE;
-use crate::{Core, Event, Result, key32};
+use crate::{Core, Event, Late, Result, key32};
 use rusqlite::params;
 use std::collections::HashMap;
 use veasna_proto::identity::PublicKey;
@@ -117,6 +117,20 @@ impl Core {
         Ok(())
     }
 
+    /// The person answered about the device where it says something about groups (§7.2.4). That is an
+    /// answer here too, so nothing asks about it again. It stays in the list of devices.
+    pub(crate) fn answered_elsewhere(&mut self, device: &PublicKey) -> Result<()> {
+        let n = self.store.db.execute(
+            "UPDATE group_ask SET state = ?2 WHERE device = ?1 AND state IN (?3, ?4)",
+            params![&device[..], QUIET, WAITING, NOT_NOW],
+        )?;
+        if n > 0 {
+            let event = Event::GroupsAnswered { device_hex: hex::encode(device) };
+            self.late.push(Late { event, env_id: String::new(), random_id: 0 });
+        }
+        Ok(())
+    }
+
     /// The device was approved on this one: there is nothing to take away from the screen.
     pub(crate) fn approved_here(&self, device: &PublicKey) -> Result<()> {
         self.set_ask(device, ON, 0)
@@ -178,7 +192,7 @@ impl Core {
                 // Whoever approved it was removed: it waits again.
                 Some(ON) => self.set_ask(&d, WAITING, now_ms)?,
                 Some(_) => continue,
-                None if c.issued_at_ms < quiet_before_ms => {
+                None if c.issued_at_ms < quiet_before_ms || self.said_no(&d)? => {
                     self.set_ask(&d, QUIET, now_ms)?;
                     continue;
                 }

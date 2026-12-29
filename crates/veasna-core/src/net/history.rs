@@ -136,6 +136,30 @@ impl Node {
         Ok(new)
     }
 
+    /// [`crate::Core::answer_group_device`]. After a yes the device gets groups too, once it can be
+    /// reached.
+    pub fn answer_group_device(self: &Arc<Self>, device: &PublicKey, yes: bool) -> crate::Result<()> {
+        let late = {
+            let mut core = self.core();
+            core.answer_group_device(device, yes, now_ms())?;
+            core.take_late()
+        };
+        for l in late {
+            let _ = self.events.send(l.event);
+        }
+        if !yes {
+            return Ok(());
+        }
+        self.kick();
+        let (node, device) = (self.clone(), *device);
+        self.run(async move {
+            if let Err(e) = node.sync_history(&device).await {
+                tracing::debug!("groups with {}: {e}", hex::encode(&device[..4]));
+            }
+        });
+        Ok(())
+    }
+
     /// The dialing side of a history sync with another device of ours: rounds until nothing is
     /// left to take or to give. Returns how many envelopes and files arrived.
     pub async fn sync_history(&self, device: &PublicKey) -> NetResult<(u32, u32)> {

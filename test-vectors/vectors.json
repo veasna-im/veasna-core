@@ -3505,6 +3505,14 @@
   "group_approvals": {
     "body_json": "{\"p2p_only\":true,\"group_approvals\":[{\"device_hex\":\"ca93ac1705187071d67b83c7ff0efe8108e8ec4530575d7726879333dbdabe7c\",\"by_hex\":\"8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394\",\"at_ms\":1767225600000,\"sig_hex\":\"a3133fcd6017cb00839b217b2726c3509a2f0d4a3c07025ad2e699d0aa3da9dbd6622c9a87da9443a154dbe75f5e2e5b3ff674e7e1176e040808e8554a6fc409\"}]}"
   },
+  "group_key_proof": {
+    "group_key_hex": "6666666666666666666666666666666666666666666666666666666666666666",
+    "entry": {
+      "group_uid_hex": "3333333333333333333333333333333333333333333333333333333333333333",
+      "epoch": 3,
+      "key_proof": "38b28c862201364e258ea61bb24953b052b4ba63676d22b523a2395411ff6aac"
+    }
+  },
   "own_pins": {
     "input": "alice's device 1 (the alice keys) seals own-device notes (\u00a77.1) to her device 2 (sign seed 04 x 32, enc sk 05 x 32) and the account-sync key; note n has hlc T0+1000+n, random_id 500+n, CEK (70+n) x 32, payload nonce (80+n) x 12, wraps ((90+n) x 32, (a0+n) x 12) and ((b0+n) x 32, (c0+n) x 12). The last one is sealed by bob's device into alice's own conversation. Device 2 applies them in order at now_ms.",
     "now_ms": 1767229200000,

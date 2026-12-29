@@ -1,6 +1,7 @@
 //! What another device of the account learns of our groups (PROTOCOL §7.2.1): the list of what is
 //! held here, and the states, keys and messages the other device lacks. Reads only.
 
+use crate::group_offers::{OFFERED, PROVED};
 use crate::groups::Row;
 use crate::{Core, Result, key32};
 use rusqlite::{OptionalExtension, params};
@@ -8,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use veasna_proto::envelope::Envelope;
 use veasna_proto::group_sync::{
     GroupList, GroupPart, GroupRead, GroupState, MAX_GROUPS, MAX_IDS, MAX_IDS_ALL, MAX_KEYS, MAX_STATE_JSON,
-    StateFields, ranges,
+    StateFields, key_proof, ranges,
 };
 use veasna_proto::identity::PublicKey;
 
@@ -28,6 +29,8 @@ pub(crate) struct HeldGroup {
     /// Left, or the account isn't in it any more.
     pub(crate) left: bool,
     pub(crate) read_ms: i64,
+    /// What it rests on (§7.2.4).
+    pub(crate) basis: i64,
 }
 
 /// A stored group message: envelope id, `hlc_ms`, epoch.
@@ -61,7 +64,8 @@ fn shares(held: &[usize]) -> Vec<usize> {
 }
 
 impl Core {
-    /// Every group known here: those the account is in first, the most recent first.
+    /// Every group known here: those the account is in first, the most recent first. Without those that
+    /// only devices which aren't on the list gave (§7.2.4).
     pub(crate) fn held_groups(&self) -> Result<Vec<HeldGroup>> {
         let uids: Vec<(Vec<u8>, i64)> = {
             let mut st = self.store.db.prepare(
@@ -74,18 +78,20 @@ impl Core {
         let mut out = Vec::with_capacity(uids.len());
         for (uid, read_ms) in uids {
             let uid = key32(&uid)?;
-            let Some(g) = self.group_row(&uid)? else { continue };
+            let Some(g) = self.group_row(&uid)?.filter(|g| g.basis != OFFERED) else { continue };
             let left = g.left || !g.members.contains(&self.root());
             let epoch = if left { g.epoch.max(self.highest_epoch(&uid)?) } else { g.epoch };
-            out.push(HeldGroup { uid, epoch, left, read_ms });
+            out.push(HeldGroup { uid, epoch, left, read_ms, basis: g.basis });
         }
         out.sort_by_key(|g| g.left);
         Ok(out)
     }
 
-    /// The list for another own device, and whether more groups are held than it names.
-    pub(crate) fn group_list(&self, now_ms: i64) -> Result<(Vec<GroupList>, bool)> {
+    /// The list for the own device `to`, and whether more groups are held than it names. A group that
+    /// isn't proved isn't named, so the other device gives it whole.
+    pub(crate) fn group_list(&self, to: &PublicKey, now_ms: i64) -> Result<(Vec<GroupList>, bool)> {
         let mut groups = self.held_groups()?;
+        groups.retain(|g| g.basis == PROVED);
         let more = groups.len() > MAX_GROUPS;
         groups.truncate(MAX_GROUPS);
         let mut held = Vec::with_capacity(groups.len());
@@ -111,6 +117,10 @@ impl Core {
                 l.skip = self.not_taken(&g.uid, l.from_ms, skips.min(MAX_IDS))?;
                 skips -= l.skip.len();
                 l.read_ms = self.mark_to_tell(&g.uid, g.read_ms, now_ms)?;
+                l.key_proof = self.group_key(&g.uid, g.epoch)?.map(|k| {
+                    let me = self.cert().device_sign_pub;
+                    hex::encode(key_proof(&k, &self.root(), &g.uid, g.epoch, &me, to))
+                });
                 (l.ids, l.hlcs) = ids.into_iter().map(|m| (m.0, m.1)).unzip();
             }
             out.push(l);
@@ -136,16 +146,20 @@ impl Core {
             if their.is_none_or(|t| t.left && t.epoch >= g.epoch) && (their.is_some() || more) {
                 continue;
             }
+            if g.basis != PROVED && their.is_some_and(|t| !t.left) {
+                continue; // It has the group: what it holds comes here first.
+            }
             self.give_group(g, their, &mut room, &mut out, now_ms)?;
         }
-        (out.part.ask, out.want) = self.ask_list(list, &mine)?;
+        (out.part.ask, out.want) = self.ask_list(list, &mine, None)?;
         Ok(out)
     }
 
     /// What this device lacks of a list, for a device that gets no groups from here (§7.2.3): it says
     /// nothing about groups, epochs or keys that the list doesn't name itself.
-    pub(crate) fn only_ask(&self, list: &[GroupList]) -> Result<Given> {
-        let (mut ask, want) = self.ask_list(list, &self.held_groups()?)?;
+    /// What it said before is kept apart (§7.2.4), and isn't asked for again.
+    pub(crate) fn only_ask(&self, list: &[GroupList], from: &PublicKey) -> Result<Given> {
+        let (mut ask, want) = self.ask_list(list, &self.held_with(list, from)?, Some(from))?;
         for a in &mut ask {
             let Some(their) = list.iter().find(|l| l.group_uid_hex == a.group_uid_hex) else { continue };
             let mut shared = a.newest_epochs();
@@ -157,15 +171,48 @@ impl Core {
         Ok(Given { part: GroupPart { ask, ..GroupPart::marker() }, want, ..Given::default() })
     }
 
-    /// The states and keys, and the messages, that a list names and this device lacks.
-    fn ask_list(&self, list: &[GroupList], mine: &[HeldGroup]) -> Result<(Vec<GroupList>, Vec<String>)> {
-        let mine: HashMap<[u8; 32], &HeldGroup> = mine.iter().map(|g| (g.uid, g)).collect();
+    /// The groups held here, together with what `from` said about those in its list.
+    fn held_with(&self, list: &[GroupList], from: &PublicKey) -> Result<Vec<HeldGroup>> {
+        let mut held = self.held_groups()?;
+        for uid in list.iter().take(MAX_GROUPS).filter_map(|l| l.uid().ok()) {
+            let offer = self.offer(&uid, from)?;
+            let place = held.iter_mut().find(|g| g.uid == uid);
+            match (offer, place) {
+                (Some(o), Some(g)) => {
+                    g.left &= o.left || o.epoch <= g.epoch;
+                    g.epoch = g.epoch.max(o.epoch);
+                }
+                (Some(o), None) => {
+                    held.push(HeldGroup { uid, epoch: o.epoch, left: o.left, read_ms: 0, basis: OFFERED });
+                }
+                (None, _) => {}
+            }
+        }
+        Ok(held)
+    }
+
+    /// The states and keys, and the messages, that a list names and this device lacks. `apart`: the list
+    /// is from this device, whose word is kept apart.
+    fn ask_list(
+        &self,
+        list: &[GroupList],
+        mine: &[HeldGroup],
+        apart: Option<&PublicKey>,
+    ) -> Result<(Vec<GroupList>, Vec<String>)> {
+        // From a device on the list, a proved state is worth asking for whatever is held without.
+        let counts = |g: &&HeldGroup| apart.is_some() || g.basis == PROVED;
+        let mine: HashMap<[u8; 32], &HeldGroup> = mine.iter().filter(counts).map(|g| (g.uid, g)).collect();
         let theirs: HashMap<[u8; 32], &GroupList> =
             list.iter().take(MAX_GROUPS).filter_map(|l| Some((l.uid().ok()?, l))).collect();
         let (mut ask, mut want) = (Vec::new(), Vec::new());
         for (uid, their) in theirs.iter().filter(|(_, t)| !t.left) {
             let held = mine.get(uid).copied();
-            ask.extend(self.ask_for(their, held)?);
+            if let Some(from) = apart
+                && !self.room_for(uid, from)?
+            {
+                continue;
+            }
+            ask.extend(self.ask_for(their, held, apart)?);
             let room = MAX_IDS_ALL.saturating_sub(want.len());
             want.extend(self.want_of(uid, their, held, room)?);
         }
@@ -214,7 +261,9 @@ impl Core {
         now_ms: i64,
     ) -> Result<(Option<GroupState>, bool)> {
         let me = self.root();
-        let Some(g) = self.group_row(uid)?.filter(|g| !g.left && g.members.contains(&me)) else {
+        let Some(g) =
+            self.group_row(uid)?.filter(|g| g.basis != OFFERED && !g.left && g.members.contains(&me))
+        else {
             return Ok((None, false));
         };
         let whole = their.is_none_or(|t| t.epoch < g.epoch);
@@ -344,7 +393,8 @@ impl Core {
                 )
                 .optional()?;
             let Some(uid) = uid else { continue };
-            if !self.is_group(&key32(&uid)?)? {
+            let uid32 = key32(&uid)?;
+            if !self.is_group(&uid32)? || self.group_row(&uid32)?.is_some_and(|g| g.basis == OFFERED) {
                 continue;
             }
             let group = per_group.entry(uid).or_insert(MAX_GROUP_BYTES);
@@ -369,7 +419,12 @@ impl Core {
     }
 
     /// Asks for a group this device lacks, holds at an older epoch, or lacks keys of.
-    fn ask_for(&self, their: &GroupList, held: Option<&HeldGroup>) -> Result<Option<GroupList>> {
+    fn ask_for(
+        &self,
+        their: &GroupList,
+        held: Option<&HeldGroup>,
+        apart: Option<&PublicKey>,
+    ) -> Result<Option<GroupList>> {
         let mut ask = GroupList { group_uid_hex: their.group_uid_hex.clone(), ..GroupList::default() };
         let Some(g) = held else { return Ok(Some(ask)) };
         ask.epoch = g.epoch;
@@ -377,7 +432,12 @@ impl Core {
         if g.left {
             return Ok((their.epoch > g.epoch).then_some(ask));
         }
-        let mine = self.key_epochs(&g.uid, g.epoch)?;
+        let mut mine = self.key_epochs(&g.uid, g.epoch)?;
+        if let Some(from) = apart {
+            mine.extend(self.offered_epochs(&g.uid, from)?);
+            mine.sort_by_key(|e| std::cmp::Reverse(*e));
+            mine.dedup();
+        }
         let known: HashSet<u64> = mine.iter().copied().collect();
         let lacks_key = their.newest_epochs().iter().any(|e| *e <= their.epoch && !known.contains(e));
         ask.keys = ranges(&mine);
@@ -579,7 +639,7 @@ mod tests {
     fn a_list_names_the_newest_messages_and_how_far_back_it_goes() {
         let (c, uid, env) = device();
         messages(&c, &uid, &env, 4100, 0);
-        let (list, more) = c.group_list(T0 + HOUR).expect("list");
+        let (list, more) = c.group_list(&[9; 32], T0 + HOUR).expect("list");
         assert!(!more && list.len() == 1);
         let l = &list[0];
         assert_eq!((l.ids.len(), l.hlcs.len()), (MAX_IDS, MAX_IDS));
@@ -593,7 +653,7 @@ mod tests {
             group(&c, &[g; 32], 1);
             messages(&c, &[g; 32], &env, 4100, 0);
         }
-        let (list, _) = c.group_list(T0 + HOUR).expect("list");
+        let (list, _) = c.group_list(&[9; 32], T0 + HOUR).expect("list");
         assert_eq!(list.iter().map(|l| l.ids.len()).sum::<usize>(), MAX_IDS_ALL);
         assert!(list.iter().all(|l| l.from_ms > 0 && l.ids.len() == MAX_IDS_ALL / 5));
     }
@@ -606,7 +666,7 @@ mod tests {
             other[..4].copy_from_slice(&g.to_be_bytes());
             group(&c, &other, 1);
         }
-        let (list, more) = c.group_list(T0 + HOUR).expect("list");
+        let (list, more) = c.group_list(&[9; 32], T0 + HOUR).expect("list");
         assert_eq!((list.len(), more), (MAX_GROUPS, true));
         // The other device holds the rest too as far as we know, so it isn't given.
         let given = c.answer_list(&list, more, 12 << 20, T0 + HOUR).expect("answer");

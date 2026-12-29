@@ -56,6 +56,13 @@ impl How {
     }
 }
 
+/// What became of a group envelope.
+pub(crate) enum Got {
+    Taken(Event),
+    /// None of the keys here opens it, or nobody named its sender, and other keys may come: it waits.
+    Waits,
+}
+
 /// A row of `group_waiting`.
 struct Waiting {
     env_id: String,
@@ -190,12 +197,19 @@ impl Core {
                         continue;
                     }
                     Err(e) => tracing::debug!("{} waited for its key and is refused: {e}", w.env_id),
-                    Ok(Event::Ignored) if w.history && self.is_held(&w.env_id)? => {
+                    Ok(Got::Waits) => {
+                        self.store.db.execute(
+                            "UPDATE group_waiting SET tried = 1 WHERE env_id = ?1",
+                            params![w.env_id],
+                        )?;
+                        continue;
+                    }
+                    Ok(Got::Taken(Event::Ignored)) if w.history && self.is_held(&w.env_id)? => {
                         // Now it waits for its sender's attestation, still as history.
                         self.skip(&env, &w.device, true)?;
                     }
-                    Ok(Event::Ignored | Event::Duplicate) => {}
-                    Ok(_) => opened += 1,
+                    Ok(Got::Taken(Event::Ignored | Event::Duplicate)) => {}
+                    Ok(Got::Taken(_)) => opened += 1,
                 }
             }
             self.store.db.execute("DELETE FROM group_waiting WHERE env_id = ?1", params![w.env_id])?;
@@ -203,13 +217,17 @@ impl Core {
         Ok(opened)
     }
 
-    /// Opens what still waits although its key is here: the app stopped before it was done.
+    /// Opens what still waits although its key is here: the app stopped before it was done, or the
+    /// people changed. What no key opened is left alone until something changes.
     pub(crate) fn open_waiting(&mut self, now_ms: i64) -> Result<()> {
         let due: Vec<(Vec<u8>, i64)> = {
             let mut st = self.store.db.prepare(
                 "SELECT DISTINCT w.uid, w.epoch FROM group_waiting w
-                 JOIN group_keys k ON k.uid = w.uid AND k.epoch = w.epoch
-                 JOIN groups g ON g.uid = w.uid",
+                 JOIN groups g ON g.uid = w.uid
+                 WHERE w.tried = 0 AND (EXISTS
+                     (SELECT 1 FROM group_keys k WHERE k.uid = w.uid AND k.epoch = w.epoch)
+                 OR EXISTS
+                     (SELECT 1 FROM group_offer_keys o WHERE o.uid = w.uid AND o.epoch = w.epoch))",
             )?;
             let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
             rows.collect::<std::result::Result<_, _>>()?
