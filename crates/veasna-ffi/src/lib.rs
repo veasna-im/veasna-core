@@ -68,6 +68,11 @@ pub fn plain(e: veasna_core::Error) -> VeasnaError {
         E::Protocol(_) => "That link or message could not be read. Ask for a new link.".into(),
         E::Store(_) => "Could not read or write your messages on this phone. Check that it has space.".into(),
         E::NoAccount => "There is no account on this phone yet.".into(),
+        E::AskAboutDevices(_) => "First answer whether the device this group came from is yours.".into(),
+        E::GroupNotConfirmed => {
+            "You can read this group but not write in it: you said the device it came from isn't yours."
+                .into()
+        }
         E::AccountExists => "There is already an account on this phone.".into(),
         other => format!("Something went wrong: {other}."),
     })
@@ -870,6 +875,25 @@ impl Messenger {
         for id in &ids {
             node.core().groups_not_now(&device_key(id)?).map_err(plain)?;
         }
+        Ok(())
+    }
+
+    /// Ask this before anything is sent in a group, or changed in it: `None` when nothing stands in the
+    /// way. Else the group came only from devices of the account that this one doesn't know yet
+    /// (PROTOCOL §7.2.4): ask "Is … your device?" for each one without `said_no`, and answer with
+    /// `answer_group_device`. When all have `said_no` the group is closed for writing.
+    pub async fn group_question(&self, group: String) -> Res<Option<GroupQuestionView>> {
+        let node = self.node().await?;
+        let names = Settings::load(&self.data).device_names;
+        let q = node.core().group_question(&device_key(&group)?).map_err(plain)?;
+        Ok(q.map(|q| GroupQuestionView::of(q, &names)))
+    }
+
+    /// The answer about a device from `group_question`. Yes: its groups count from now on, also when it
+    /// can't be reached. No: nothing else changes; open the removal of that device, which asks again.
+    pub async fn answer_group_device(&self, id: String, yes: bool) -> Res<()> {
+        let node = self.node().await?;
+        node.answer_group_device(&device_key(&id)?, yes).map_err(plain)?;
         Ok(())
     }
 

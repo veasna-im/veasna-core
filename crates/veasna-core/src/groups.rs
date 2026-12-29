@@ -4,11 +4,13 @@
 //! A group is addressed by its `group_uid` wherever a chat is addressed by a contact's root key
 //! (`send_text`, `messages`, `react`…): both are 32 bytes, and [`Core::is_group`] tells them apart.
 
-use crate::group_wait::How;
+use crate::group_offers::{BEFORE, MAX_EPOCH, OFFERED, PROVED};
+use crate::group_wait::{Got, How};
 use crate::{Core, Error, Event, Message, Result, key32};
 use rand_core::{OsRng, RngCore};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use veasna_proto::body::Body;
 use veasna_proto::envelope::{self, DEFAULT_TTL_MS, Envelope, Kind, Opened, Seal};
 use veasna_proto::group::{
@@ -104,9 +106,20 @@ pub(crate) struct Row {
     /// An owner the members replaced, and when (§4.8.7.1).
     pub(crate) succession: Option<Succession>,
     pub(crate) removed: bool,
+    /// What the row rests on (§7.2.4): [`PROVED`], [`BEFORE`] or [`OFFERED`].
+    pub(crate) basis: i64,
+    /// Whose word an [`OFFERED`] row shows.
+    pub(crate) given_by: Option<PublicKey>,
+    /// Left here after a no, without a word to anyone: it isn't listed.
+    pub(crate) hidden: bool,
 }
 
 impl Row {
+    /// Whether this device may do something in the group by itself.
+    pub(crate) fn acts(&self) -> bool {
+        !self.left && self.basis != OFFERED
+    }
+
     /// The admins of the newest epoch.
     pub(crate) fn current_admins(&self) -> Vec<PublicKey> {
         self.admins.iter().filter(|a| self.members.contains(a)).copied().collect()
@@ -230,7 +243,7 @@ impl Core {
             .db
             .query_row(
                 "SELECT title, epoch, members, left, admins, by_root, removed, before, owner, ord, prev_owner,
-                 succeeded_ms FROM groups WHERE uid = ?1",
+                 succeeded_ms, basis, given_by, hidden FROM groups WHERE uid = ?1",
                 params![&uid[..]],
                 |r| {
                     Ok(Row {
@@ -248,6 +261,9 @@ impl Core {
                             .get::<_, Option<Vec<u8>>>(10)?
                             .and_then(|b| key32(&b).ok())
                             .map(|p| Succession { prev_owner: p, at_ms: r.get(11).unwrap_or(0) }),
+                        basis: r.get(12)?,
+                        given_by: r.get::<_, Option<Vec<u8>>>(13)?.and_then(|b| key32(&b).ok()),
+                        hidden: r.get(14)?,
                     })
                 },
             )
@@ -264,7 +280,19 @@ impl Core {
         Ok(self.group_row(chat)?.is_some())
     }
 
+    /// The key of an epoch: the one kept with the group, else that of the device whose word is shown.
     pub(crate) fn group_key(&self, uid: &[u8; 32], epoch: u64) -> Result<Option<[u8; 32]>> {
+        if let Some(k) = self.kept_key(uid, epoch)? {
+            return Ok(Some(k));
+        }
+        match self.group_row(uid)?.filter(|g| g.basis == OFFERED).and_then(|g| g.given_by) {
+            Some(giver) => self.offer_key(uid, &giver, epoch),
+            None => Ok(None),
+        }
+    }
+
+    /// The key kept with the group itself, not with what a device said (§7.2.4).
+    pub(crate) fn kept_key(&self, uid: &[u8; 32], epoch: u64) -> Result<Option<[u8; 32]>> {
         let k: Option<Vec<u8>> = self
             .store
             .db
@@ -325,8 +353,8 @@ impl Core {
         }
         .tidy();
         self.store.db.execute(
-            "INSERT INTO groups (uid, title, epoch, members, admins, by_root, created_ms, updated_ms)
-             VALUES (?1, ?2, 1, ?3, ?4, ?5, ?6, ?6)",
+            "INSERT INTO groups (uid, title, epoch, members, admins, by_root, created_ms, updated_ms, used)
+             VALUES (?1, ?2, 1, ?3, ?4, ?5, ?6, ?6, 1)",
             params![&uid[..], title, members_json(&list), members_json(&me), &me[0][..], now_ms],
         )?;
         self.set_group_state(&uid, 1, &st, Some(me[0]), None, now_ms)?;
@@ -362,6 +390,21 @@ impl Core {
         now_ms: i64,
     ) -> Result<Group> {
         let g = self.group_row(uid)?.filter(|g| !g.left).ok_or(Error::NotAContact)?;
+        self.may_write(uid, &g)?;
+        self.rotate_held(uid, g, title, members, add_admins, now_ms)
+    }
+
+    /// [`Core::rotate_group`] with the state held, also while a later one waits (§7.2.4): only a removal
+    /// does that.
+    pub(crate) fn rotate_held(
+        &mut self,
+        uid: &[u8; 32],
+        g: Row,
+        title: Option<&str>,
+        members: Option<&[PublicKey]>,
+        add_admins: Option<&[PublicKey]>,
+        now_ms: i64,
+    ) -> Result<Group> {
         let cur = g.current_admins();
         let list = match members {
             None => g.members.clone(),
@@ -447,6 +490,9 @@ impl Core {
         after: u64,
         now_ms: i64,
     ) -> Result<()> {
+        if g.basis == OFFERED {
+            self.may_write(uid, g)?;
+        }
         let me = self.root();
         let before = g.state();
         let members = p.members;
@@ -491,7 +537,12 @@ impl Core {
                 "a group with admins keeps at least one admin"
             }));
         };
-        let epoch = self.highest_epoch(uid)?.max(after) + 1;
+        if let Some(giver) = g.given_by.filter(|_| g.basis == OFFERED) {
+            // Nobody else is in it yet: from this change on it is this device's own.
+            self.settle_offer(uid, &giver, now_ms)?;
+        }
+        let epoch = self.next_epoch(uid, after)?;
+        self.note_used(uid, epoch)?;
         let key = random32();
         self.store.db.execute(
             "INSERT OR REPLACE INTO group_keys (uid, epoch, key) VALUES (?1, ?2, ?3)",
@@ -515,6 +566,10 @@ impl Core {
         for gone in g.members.iter().filter(|m| !state.members.contains(m) && **m != me) {
             self.send_removed(uid, gone, epoch, false, now_ms)?;
         }
+        // The new key that a removal owed is this one too.
+        self.store
+            .db
+            .execute("UPDATE groups SET rekey = 0 WHERE uid = ?1 AND rekey = 1", params![&uid[..]])?;
         Ok(())
     }
 
@@ -551,11 +606,16 @@ impl Core {
     }
 
     /// Leaves a group: the others get a new key without us (§4.8.5), so they stop sending to us.
-    /// The history stays on this device.
+    /// The history stays on this device. A group that is closed for writing after a no (§7.2.4) is only
+    /// left here, and isn't listed any more: nothing is sent.
     pub fn leave_group(&mut self, uid: &[u8; 32], now_ms: i64) -> Result<()> {
         let me = self.root();
         let Some(g) = self.group_row(uid)? else { return Ok(()) };
         if !g.left {
+            match self.may_write(uid, &g) {
+                Err(Error::GroupNotConfirmed) => return self.hide_group(uid, now_ms),
+                r => r?,
+            }
             let rest: Vec<PublicKey> = g.members.iter().filter(|m| **m != me).copied().collect();
             if !rest.is_empty() {
                 // The rules say who holds the group after us (§4.8.7): the owner's place goes to the
@@ -575,7 +635,8 @@ impl Core {
                 };
                 let (st, _) = veasna_proto::group_admin::rules(&before, &change)
                     .ok_or(Error::Invalid("this group can't be left now"))?;
-                let epoch = self.highest_epoch(uid)? + 1;
+                let epoch = self.next_epoch(uid, 0)?;
+                self.note_used(uid, epoch)?;
                 let key = random32();
                 // Our own other devices get the new list too, so they leave as well.
                 let mut to = rest.clone();
@@ -597,9 +658,11 @@ impl Core {
             }
         }
         self.store.db.execute(
-            "UPDATE groups SET left = 1, updated_ms = ?2 WHERE uid = ?1",
-            params![&uid[..], now_ms],
+            "UPDATE groups SET left = 1, updated_ms = ?2, basis = CASE basis WHEN ?3 THEN basis ELSE ?4 END
+             WHERE uid = ?1",
+            params![&uid[..], now_ms, OFFERED, PROVED],
         )?;
+        self.store.db.execute("UPDATE group_offers SET left = 1 WHERE uid = ?1", params![&uid[..]])?;
         Ok(())
     }
 
@@ -610,6 +673,27 @@ impl Core {
             |r| r.get(0),
         )?;
         Ok(e.unwrap_or(0).max(0) as u64)
+    }
+
+    /// The epoch of this device's next change: above every one whose key is held, above `after`, and
+    /// never one that it has handed out before.
+    pub(crate) fn next_epoch(&self, uid: &[u8; 32], after: u64) -> Result<u64> {
+        let used: Option<i64> = self
+            .store
+            .db
+            .query_row("SELECT used FROM groups WHERE uid = ?1", params![&uid[..]], |r| r.get(0))
+            .optional()?;
+        let used = used.unwrap_or(0).max(0) as u64;
+        Ok(self.highest_epoch(uid)?.max(used).max(after) + 1)
+    }
+
+    /// Remembers that this device hands out this epoch.
+    pub(crate) fn note_used(&self, uid: &[u8; 32], epoch: u64) -> Result<()> {
+        self.store.db.execute(
+            "UPDATE groups SET used = max(used, ?2) WHERE uid = ?1",
+            params![&uid[..], epoch as i64],
+        )?;
+        Ok(())
     }
 
     /// Sends a `group_event` to each account in `to` (§4.8.2): one sealed envelope per account,
@@ -729,16 +813,18 @@ impl Core {
         if !g.members.contains(&sender) || d.group_uid_hex != hex::encode(opened.conv_uid) {
             return Ok(Event::Ignored);
         }
-        let removed = self.keep_member_devices(&g.members, &d.members, now_ms)?;
+        let removed = self.keep_member_devices(&g.members, &d.members, g.basis != OFFERED, now_ms)?;
         Ok(if removed { Event::DeviceRemoved } else { Event::Ignored })
     }
 
     /// Keeps the devices, relays and revocations of those in `list` who are in `members`; each
-    /// certificate and revocation proves itself (§4.8.6). True when one removed this device.
+    /// certificate and revocation proves itself (§4.8.6); `relays`: those are kept too. True when one
+    /// removed this device.
     pub(crate) fn keep_member_devices(
         &mut self,
         members: &[PublicKey],
         list: &[MemberDevices],
+        relays: bool,
         now_ms: i64,
     ) -> Result<bool> {
         let mut removed = false;
@@ -766,7 +852,7 @@ impl Core {
                     self.store_cert(&cert)?;
                 }
             }
-            for (dev, relays) in m.relays.iter().take(16) {
+            for (dev, relays) in m.relays.iter().take(if relays { 16 } else { 0 }) {
                 if relays.is_empty() || relays.len() > 4 || relays.iter().any(|r| !r.starts_with("https://"))
                 {
                     continue;
@@ -816,25 +902,33 @@ impl Core {
         Ok(())
     }
 
-    /// [`Core::hand_out_one`] for these devices of the account.
+    /// [`Core::hand_out_one`] for these devices of the account. An own device that the person is asked
+    /// about, or said no to, is left out (§7.2.4).
     pub(crate) fn hand_out_to(
         &mut self,
         uid: &[u8; 32],
         root: &PublicKey,
         json: &str,
         ttl_ms: i64,
-        devices: Vec<DeviceCert>,
+        mut devices: Vec<DeviceCert>,
         now_ms: i64,
     ) -> Result<String> {
         let own = *root == self.root();
+        let kept_out = if own { self.kept_out(uid)? } else { HashSet::new() };
+        for c in devices.iter().filter(|c| kept_out.contains(&c.device_sign_pub)) {
+            self.note_left_out(uid, &c.device_sign_pub)?;
+        }
+        devices.retain(|c| !kept_out.contains(&c.device_sign_pub));
+        // Every device of the account holds this key.
+        let sync_too = own && kept_out.is_empty();
         let mut enc: Vec<PublicKey> = devices.iter().map(|c| c.device_enc_pub).collect();
         enc.push(self.cert().device_enc_pub);
-        if own {
+        if sync_too {
             enc.push(self.sync_keys().enc_public());
         }
         let (theirs, others): (&[DeviceCert], &[DeviceCert]) =
             if own { (&[], &devices) } else { (&devices, &[]) };
-        let pq = self.pq_keys_with_sync(theirs, others, own)?;
+        let pq = self.pq_keys_with_sync(theirs, others, sync_too)?;
         let pq: Vec<(PublicKey, &[u8])> = pq.iter().map(|(k, ek)| (*k, ek.as_slice())).collect();
         let hlc = self.next_hlc(now_ms)?;
         let env = envelope::seal(&Seal {
@@ -895,6 +989,7 @@ impl Core {
         chat_item: bool,
         now_ms: i64,
     ) -> Result<Envelope> {
+        self.run_owed_rekey(uid, now_ms)?;
         let (env, devices, body) = self.seal_to_group(uid, kind, body, now_ms)?;
         self.queue(&env, uid, &devices, now_ms)?;
         if chat_item {
@@ -932,6 +1027,7 @@ impl Core {
         let me = self.root();
         let g =
             self.group_row(uid)?.filter(|g| !g.left && g.members.contains(&me)).ok_or(Error::NotAContact)?;
+        self.may_write(uid, &g)?;
         let key = self.group_key(uid, g.epoch)?.ok_or(Error::Invalid("no key for the group's epoch"))?;
         let hlc = self.next_hlc(now_ms)?;
         let mut body = body.clone();
@@ -974,7 +1070,16 @@ impl Core {
         if k.group_uid != opened.conv_uid {
             return Err(Error::Invalid("group_event for another group"));
         }
+        if k.epoch > MAX_EPOCH {
+            return Err(Error::Invalid("group_event epoch"));
+        }
         let held = self.group_row(&k.group_uid)?;
+        // What one of our own devices says that isn't on the list is kept apart (§7.2.4).
+        if sender == me && !self.is_group_device(&opened.sender_cert.device_sign_pub)? {
+            return self.take_offered_event(opened, &k, now_ms);
+        }
+        let basis = held.as_ref().map_or(PROVED, |g| g.basis);
+        let mut proves = true;
         // Not a member of this epoch: only our own leave reaches here (our other devices then
         // leave too); anything else is ignored.
         if !k.members.contains(&me) {
@@ -988,26 +1093,38 @@ impl Core {
                     succession: k.succession,
                 }
                 .tidy();
+                let earlier = held.as_ref().is_some_and(|g| k.epoch <= g.epoch);
+                let tx = self.store.db.unchecked_transaction()?;
+                if basis == OFFERED || (basis == BEFORE && earlier) {
+                    self.make_room(&k.group_uid)?;
+                }
                 self.store_epoch(&k, &st, sender, None, now_ms)?;
-                self.store.db.execute(
+                tx.execute(
                     "UPDATE groups SET left = 1, updated_ms = ?2 WHERE uid = ?1",
                     params![&k.group_uid[..], now_ms],
                 )?;
+                self.set_proved(&k.group_uid)?;
+                tx.commit()?;
                 return Ok(Event::GroupChanged { group_hex: hex::encode(k.group_uid) });
             }
             return Ok(Event::Ignored);
         }
         if sender != me {
-            // An approved contact, or a member of the epoch we hold (§4.8.7 step 3).
-            let member = held.as_ref().is_some_and(|g| !g.left && g.members.contains(&sender));
-            if !member && self.contact_state(&sender)? != Some(crate::ContactState::Approved) {
+            // An approved contact, or a member of the epoch we hold (§4.8.7 step 3). Being named by a
+            // device that isn't on the list makes nobody a member (§7.2.4).
+            let member =
+                held.as_ref().is_some_and(|g| !g.left && g.basis != OFFERED && g.members.contains(&sender));
+            let contact = self.contact_state(&sender)? == Some(crate::ContactState::Approved);
+            if !member && (!contact || (basis == OFFERED && !k.members.contains(&sender))) {
                 return Err(Error::NotAllowed);
             }
+            proves = basis == PROVED || (contact && k.members.contains(&sender));
             if self.is_blocked(&sender)? {
                 return Err(Error::NotAllowed);
             }
             if let Some(g) = &held
                 && !g.left
+                && g.basis == PROVED
                 && !g.members.contains(&sender)
             {
                 return Err(Error::NotAllowed);
@@ -1015,6 +1132,7 @@ impl Core {
             // After leaving, only a later epoch brings us back.
             if let Some(g) = &held
                 && g.left
+                && g.basis == PROVED
                 && k.epoch <= g.epoch
             {
                 return Ok(Event::Ignored);
@@ -1024,28 +1142,36 @@ impl Core {
             return Err(Error::Invalid("group too large"));
         }
         // §4.8.7: judged against the newest epoch held, while we are in the group.
-        let live = held.as_ref().filter(|g| !g.left);
+        let mut live = held.as_ref().filter(|g| !g.left && g.basis != OFFERED);
         let held_state = live.map(Row::held);
-        let verdict = judge(
-            held_state.as_ref(),
-            &Change {
-                sender,
-                epoch: k.epoch,
-                hlc_ms: opened.hlc_ms,
-                members: &k.members,
-                order: k.order.as_deref(),
-                title: &k.title,
-                admins: k.admins.as_deref(),
-                owner: k.owner,
-                succession: k.succession,
-                votes: k.votes.as_ref(),
-            },
-        );
+        let change = Change {
+            sender,
+            epoch: k.epoch,
+            hlc_ms: opened.hlc_ms,
+            members: &k.members,
+            order: k.order.as_deref(),
+            title: &k.title,
+            admins: k.admins.as_deref(),
+            owner: k.owner,
+            succession: k.succession,
+            votes: k.votes.as_ref(),
+        };
+        let mut verdict = judge(held_state.as_ref(), &change);
+        if basis == BEFORE
+            && proves
+            && !matches!(verdict, Judge::Accept { replaces: false, .. })
+            && self.after_update(opened.hlc_ms)?
+        {
+            // What was held doesn't fit what is said now by someone who can say it: it goes.
+            live = None;
+            verdict = judge(None, &change);
+        }
+        let replaced = live.is_none() && basis != PROVED;
         let uid = k.group_uid;
         let changed = Event::GroupChanged { group_hex: hex::encode(uid) };
         match verdict {
             Judge::Refuse => {
-                self.refused(&k, &sender, held.as_ref(), now_ms)?;
+                self.refused(&k, &sender, opened.hlc_ms, held.as_ref(), now_ms)?;
                 Ok(changed)
             }
             Judge::Lost => {
@@ -1054,6 +1180,7 @@ impl Core {
                     hex::encode(&uid[..4]),
                     k.epoch
                 );
+                self.close_crossed(&uid, &k, false)?;
                 Ok(Event::Ignored)
             }
             Judge::KeyOnly => {
@@ -1061,6 +1188,7 @@ impl Core {
                     "INSERT OR IGNORE INTO group_keys (uid, epoch, key) VALUES (?1, ?2, ?3)",
                     params![&uid[..], k.epoch as i64, &k.key[..]],
                 )?;
+                self.close_crossed(&uid, &k, false)?;
                 self.retry_waiting(&uid, k.epoch, false, now_ms)?;
                 Ok(changed)
             }
@@ -1074,6 +1202,7 @@ impl Core {
                 )?;
                 self.set_group_state(&uid, k.epoch, &state, Some(sender), g.before.as_ref(), now_ms)?;
                 self.ownership_line(&uid, kind, g.before.as_ref(), &state)?;
+                self.close_crossed(&uid, &k, true)?;
                 if g.by == Some(me) && sender != me {
                     let place = self.own_place(now_ms)?;
                     self.schedule_heal(&uid, k.epoch, now_ms + 60_000 * place as i64)?;
@@ -1091,8 +1220,18 @@ impl Core {
             }
             Judge::Accept { state, kind, replaces: false } => {
                 let before = live.map(Row::state);
+                let tx = self.store.db.unchecked_transaction()?;
+                if replaced {
+                    self.make_room(&uid)?;
+                    self.heard_from_now(&state.members, now_ms)?;
+                }
                 self.store_epoch(&k, &state, sender, before.as_ref(), now_ms)?;
+                if proves {
+                    self.set_proved(&uid)?;
+                }
+                tx.commit()?;
                 self.ownership_line(&uid, kind, before.as_ref(), &state)?;
+                self.close_crossed(&uid, &k, true)?;
                 // Messages that came before their key open now; the app reloads the group on this event.
                 self.retry_waiting(&uid, k.epoch, false, now_ms)?;
                 Ok(changed)
@@ -1103,7 +1242,7 @@ impl Core {
     /// Keeps the key of `k`'s epoch and, when it is above the newest held (or the group is new or
     /// was left), makes `state` current, set by `by` (§4.8.2 steps 5–6, §4.8.7.2).
     fn store_epoch(
-        &mut self,
+        &self,
         k: &EpochKey,
         state: &State,
         by: PublicKey,
@@ -1153,11 +1292,14 @@ impl Core {
 
     /// Whether a group envelope of this epoch can be opened here.
     pub(crate) fn can_open(&self, uid: &[u8; 32], epoch: u64) -> Result<bool> {
-        Ok(self.knows_group(uid)? && self.group_key(uid, epoch)?.is_some())
+        let Some(g) = self.group_row(uid)? else { return Ok(false) };
+        Ok(!self.read_keys(uid, epoch, &g)?.keys.is_empty())
     }
 
     /// A group envelope whose key is here (§4.8.3 "Opening"). `how` says by which time and members
-    /// its sender is judged; a removed device is refused, as when it comes live.
+    /// its sender is judged; a removed device is refused, as when it comes live. While the group isn't
+    /// proved, or other keys for the epoch are kept apart (§7.2.4), one that no key opens, or whose sender
+    /// nobody named, waits.
     pub(crate) fn receive_group(
         &mut self,
         env: &Envelope,
@@ -1165,24 +1307,38 @@ impl Core {
         epoch: u64,
         how: How,
         now_ms: i64,
-    ) -> Result<Event> {
+    ) -> Result<Got> {
         let history = how == How::History;
         let g = self.group_row(&uid)?.ok_or(Error::Invalid("group not held"))?;
-        let key = self.group_key(&uid, epoch)?.ok_or(Error::Invalid("no key for this epoch"))?;
-        let opened = env.open_group(&key, how.clock(env.hlc_ms, now_ms), &[])?;
+        let read = self.read_keys(&uid, epoch, &g)?;
+        if read.keys.is_empty() {
+            return Err(Error::Invalid("no key for this epoch"));
+        }
+        let mut found = None;
+        for k in &read.keys {
+            match env.open_group(&k.key, how.clock(env.hlc_ms, now_ms), &[]) {
+                Ok(o) => {
+                    let member = k.members.contains(&o.sender_cert.user_root_pub);
+                    if member || (history && !k.strict) || read.certain {
+                        found = Some((o, member));
+                        break;
+                    }
+                }
+                Err(veasna_proto::Error::DecryptFailed) if !read.certain => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let Some((opened, member)) = found else { return Ok(Got::Waits) };
         let sender = opened.sender_cert.user_root_pub;
         if !self.revocations(&sender)?.iter().all(|r| !r.revokes(&opened.sender_cert)) {
             return Err(veasna_proto::Error::Revoked.into());
         }
         // An own device took it while its author was a member (§7.2.1).
-        if (!history && !g.members.contains(&sender)) || self.is_blocked(&sender)? {
+        if (!history && !member) || self.is_blocked(&sender)? {
             return Err(Error::NotAllowed);
         }
-        if g.left {
-            return Ok(Event::Ignored);
-        }
-        if !self.pq_gate(env, &opened, now_ms, history)? {
-            return Ok(Event::Ignored);
+        if g.left || !self.pq_gate(env, &opened, now_ms, history)? {
+            return Ok(Got::Taken(Event::Ignored));
         }
         // An old message doesn't add a device (§7.2).
         if !history || self.held_cert(&opened.sender_cert.device_sign_pub)?.is_some() {
@@ -1203,10 +1359,10 @@ impl Core {
             if how.notes_count() {
                 self.take_group_note(&uid, &opened, &body, now_ms)?;
             }
-            return Ok(Event::Ignored);
+            return Ok(Got::Taken(Event::Ignored));
         }
         let me = self.root();
-        self.apply(&sender, &uid, env, &body, sender == me, now_ms)
+        self.apply(&sender, &uid, env, &body, sender == me, now_ms).map(Got::Taken)
     }
 
     /// The name a member put on a group message. `newer`: it replaces the one kept.
@@ -1231,10 +1387,11 @@ impl Core {
         Ok(())
     }
 
-    /// Every group this account is or was in, newest activity first.
+    /// Every group this account is or was in, newest activity first, without those left here after a no
+    /// (§7.2.4).
     pub fn groups(&self) -> Result<Vec<Group>> {
         let uids: Vec<Vec<u8>> = {
-            let mut st = self.store.db.prepare("SELECT uid FROM groups")?;
+            let mut st = self.store.db.prepare("SELECT uid FROM groups WHERE hidden = 0")?;
             st.query_map([], |r| r.get(0))?.filter_map(|r| r.ok()).collect()
         };
         let mut out = Vec::new();
@@ -1286,7 +1443,11 @@ impl Core {
             let name = if *m == me {
                 self.name.clone()
             } else {
-                contact.map(|c| c.0).filter(|n| !n.is_empty()).or(sent).unwrap_or_default()
+                let known = contact.map(|c| c.0).filter(|n| !n.is_empty()).or(sent);
+                match known {
+                    Some(n) => n,
+                    None => self.offered_name(uid, &g, m)?.unwrap_or_default(),
+                }
             };
             members.push(GroupMember {
                 root_hex: hex::encode(m),

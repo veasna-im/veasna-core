@@ -25,6 +25,14 @@ pub enum Error {
     /// A name a person chose for themselves has emoji in it: ask for one without (PROTOCOL §4.6).
     #[error("names can't contain emoji")]
     EmojiInName,
+    /// The group came only from these own devices (signing keys, hex), and none of them is on this one's
+    /// list: ask the person whether they are theirs ([`crate::Core::group_question`], PROTOCOL §7.2.4).
+    #[error("this group came from a device to ask about first")]
+    AskAboutDevices(Vec<String>),
+    /// The same, and the person said no to all of them: nothing is sent there until another device of
+    /// theirs or a member brings the group, or they say yes after all.
+    #[error("only a device that isn't the person's gave this group")]
+    GroupNotConfirmed,
     /// The input is not acceptable (empty text, too long, …).
     #[error("invalid input: {0}")]
     Invalid(&'static str),

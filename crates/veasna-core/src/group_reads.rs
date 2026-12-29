@@ -153,7 +153,7 @@ impl Core {
             return Ok(false);
         }
         let marks = self.marks_to_send(None, now_ms)?;
-        let waiting = self.devices_to_tell()?;
+        let waiting = self.mark_devices()?;
         if (marks.is_empty() && waiting.is_empty()) || self.removed()? {
             return Ok(false);
         }
@@ -212,9 +212,25 @@ impl Core {
         Ok(true)
     }
 
+    /// A device that has just come onto the list was told marks by itself until now. When it is the only
+    /// one there that can be told, these count as sent, so it doesn't hear them again.
+    pub(crate) fn told_before(&self, device: &PublicKey, now_ms: i64) -> Result<()> {
+        let on = self.group_devices()?;
+        let mut others = self.own_others(now_ms)?.into_iter().map(|c| c.device_sign_pub);
+        if others.any(|d| d != *device && on.contains(&d)) {
+            return Ok(());
+        }
+        self.store.db.execute(
+            "UPDATE groups SET read_sent_ms = s.sent_ms FROM group_shared s
+             WHERE s.uid = groups.uid AND s.device = ?1 AND s.sent_ms > groups.read_sent_ms",
+            params![&device[..]],
+        )?;
+        Ok(())
+    }
+
     /// The devices with a group that was read here further than they were told, and whose signed approval
     /// of this one is here. It was checked when it came.
-    fn devices_to_tell(&self) -> Result<HashSet<PublicKey>> {
+    fn mark_devices(&self) -> Result<HashSet<PublicKey>> {
         let mut st = self.store.db.prepare(
             "SELECT DISTINCT s.device FROM group_shared s JOIN groups g ON g.uid = s.uid
              JOIN group_ok o ON o.by_device = s.device AND o.device = ?1 AND o.sig IS NOT NULL
@@ -231,7 +247,7 @@ impl Core {
             let mut st = self.store.db.prepare(match to {
                 None => {
                     "SELECT uid, read_here_ms, read_at_ms, read_sent_ms FROM groups
-                     WHERE read_here_ms > read_sent_ms AND ?1 IS NULL ORDER BY read_here_ms, uid"
+                     WHERE read_here_ms > read_sent_ms AND basis != 2 AND ?1 IS NULL ORDER BY read_here_ms, uid"
                 }
                 Some(_) => {
                     "SELECT g.uid, g.read_here_ms, g.read_at_ms, s.sent_ms FROM groups g
@@ -246,7 +262,8 @@ impl Core {
         };
         let mut out = Vec::new();
         for (uid, here_ms, at_ms, sent_ms) in rows {
-            if to.is_some() && self.epoch_as_member(&key32(&uid)?)?.is_none() {
+            let id = key32(&uid)?;
+            if to.is_some() && (self.epoch_as_member(&id)?.is_none() || !self.offers_agree(&id)?) {
                 continue;
             }
             // While the mark is ahead of the clock: up to when it was read, so that a message that

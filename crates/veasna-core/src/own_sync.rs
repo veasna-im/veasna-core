@@ -108,6 +108,7 @@ impl Core {
         let mut part = self.group_marker(device)?;
         if !part.wait {
             self.take_passed_approvals(&theirs.approvals, device, now_ms)?;
+            self.settle_offers(now_ms)?;
         }
         if let Some(list) = &theirs.list {
             if !part.wait {
@@ -148,7 +149,7 @@ impl Core {
         let given = if self.is_group_device(&peer.device_sign_pub)? {
             self.answer_list(list, more, room, now_ms)?
         } else {
-            self.only_ask(list)?
+            self.only_ask(list, &peer.device_sign_pub)?
         };
         Ok((read, given))
     }
@@ -174,6 +175,7 @@ impl Core {
             self.note_device_name(peer, &theirs.name)?;
             if gives {
                 self.take_passed_approvals(&theirs.approvals, device, now_ms)?;
+                self.settle_offers(now_ms)?;
             }
         }
         round.met = news && gives && !round.listed;

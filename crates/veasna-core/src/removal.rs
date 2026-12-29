@@ -6,6 +6,7 @@
 //! group member the account's own ones. Each device is told of each notice once
 //! (`revocation_told`), and notices of others go to nobody but the own devices, so nothing echoes.
 
+use crate::groups::Row;
 use crate::{Core, Error, Event, Result, key32};
 use rusqlite::{Transaction, params};
 use veasna_proto::body::Body;
@@ -56,8 +57,10 @@ impl Core {
         let mine = self.devices_of(&me, now_ms)?;
         let contacts = self.approved_roots()?;
         let hlc = self.next_hlc(now_ms)?;
+        let listed = self.is_group_device(device)?;
         let tx = self.store.db.unchecked_transaction()?;
         store_notice(&tx, &rev)?;
+        self.refuse_offers(device, listed)?;
         let env = Envelope::announce(Kind::Revocation, &rev.to_bytes(), &me, &mailbox_tag(&me), hlc)?;
         put_envelope(&tx, &env, &me)?;
         tx.execute("INSERT OR IGNORE INTO own_mail (env_id) VALUES (?1)", params![env.id])?;
@@ -233,7 +236,7 @@ impl Core {
         let mut sent = false;
         for uid in groups {
             let uid = key32(&uid)?;
-            let Some(row) = self.group_row(&uid)?.filter(|g| !g.left) else { continue };
+            let Some(row) = self.group_row(&uid)?.filter(Row::acts) else { continue };
             for m in row.members.iter().filter(|m| **m != me && !contacts.contains(m)) {
                 let mut devices = Vec::new();
                 for d in self.devices_of(m, now_ms)? {
@@ -338,13 +341,20 @@ impl Core {
         note_told(tx, device, rev, &env.id)
     }
 
-    /// A new key for every group we may change; it is sealed to the devices that are left.
+    /// A new key for every group we may change; it is sealed to the devices that are left. A group that
+    /// isn't proved (§7.2.4) gets it once it is. A proved one gets it now, whatever waits for an answer.
     fn rekey_groups(&mut self, now_ms: i64) -> Result<Removal> {
         let mut done = Removal::default();
         for g in self.groups()?.into_iter().filter(|g| !g.left) {
             let mut uid = [0u8; 32];
             hex::decode_to_slice(&g.uid_hex, &mut uid).map_err(|_| Error::Invalid("group id"))?;
-            match self.update_group(&uid, None, None, now_ms) {
+            let Some(row) = self.group_row(&uid)? else { continue };
+            if !row.acts() {
+                self.store.db.execute("UPDATE groups SET rekey = 1 WHERE uid = ?1", params![&uid[..]])?;
+                continue;
+            }
+            self.keep_later_offers(&uid, &row)?;
+            match self.rotate_held(&uid, row, None, None, None, now_ms) {
                 Ok(_) => done.groups_changed += 1,
                 Err(Error::Invalid(_)) => done.groups_open.push(g.title),
                 Err(e) => return Err(e),

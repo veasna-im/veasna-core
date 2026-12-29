@@ -38,7 +38,9 @@ impl Core {
             if on.contains(d) {
                 continue;
             }
-            if !self.is_own_device(d, now_ms)? {
+            // Also one whose certificate has ended: it renews it when it comes back (§2.2.1).
+            let ours = self.held_cert(d)?.is_some_and(|c| c.user_root_pub == self.root());
+            if !ours || self.former_devices()?.contains(d) {
                 return Err(Error::Invalid("not a device of this account"));
             }
             new.push(GroupApproval::sign(&self.dev, &self.root(), d, now_ms, false));
@@ -49,6 +51,8 @@ impl Core {
         }
         let others = self.own_others(now_ms)?;
         self.give_approvals(&new, &others, None, now_ms)?;
+        // What they said about groups before counts from now on (§7.2.4).
+        self.settle_offers(now_ms)?;
         Ok(true)
     }
 
@@ -85,6 +89,11 @@ impl Core {
             self.keep_approval(&(device, by, a))?;
             self.approved_here(&device)?;
         }
+        // With all of them on the list.
+        for a in list {
+            self.told_before(&a.check(&self.root())?.0, now_ms)?;
+        }
+        self.end_no(&self.group_devices()?)?;
         for env in &notes {
             self.queue_own(env, others, now_ms)?;
         }
@@ -200,8 +209,12 @@ impl Core {
         if on.contains(device) {
             return Ok(true);
         }
-        let words = self.store_meta_i64(META_SINCE)? != 0 && self.store.meta(META_LINKER)?.is_none();
-        Ok(words && on.len() == 1)
+        Ok(on.len() == 1 && self.is_from_words()?)
+    }
+
+    /// Whether this device was set up from the 24 words, and no other one is known to have linked it.
+    pub(crate) fn is_from_words(&self) -> Result<bool> {
+        Ok(self.store_meta_i64(META_SINCE)? != 0 && self.store.meta(META_LINKER)?.is_none())
     }
 
     /// The approvals that count here, for a device that has this one on its list too.
@@ -266,6 +279,7 @@ impl Core {
             }
             rest = later;
         }
+        self.end_no(&on)?;
         tx.commit()?;
         Ok(())
     }

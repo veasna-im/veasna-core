@@ -446,6 +446,81 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         DELETE FROM group_shared WHERE uid = NEW.uid;
     END;
     "#,
+    // 32: groups from own devices that aren't on this one's list (§7.2.4). What a group's row rests on
+    // (`basis`) and whose word it shows; what each such device said, and its keys; the person's answers
+    // about devices (`listed`: it was on the list until it was removed); and a new key that a removal still owes (`rekey` 1; 2: only if a state that waits is
+    // taken). `used`: the highest epoch this device handed out. `hidden`: left here after a no. `past`: up
+    // to which epoch of ours what a device said stays the later one. `group_dropped`: whose word made room
+    // for another's. `group_left_out`: own devices that got no new key of a group while the person was
+    // asked about them, or after a no. `group_events_waiting`: what members changed that rests on a state
+    // that waits; it is due again (`tried` 0) after an answer, or when a state or a contact changed. A
+    // message that no key opened is tried again only after a key or the people changed (`tried`).
+    r#"
+    ALTER TABLE groups ADD COLUMN basis INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE groups ADD COLUMN given_by BLOB;
+    ALTER TABLE groups ADD COLUMN rekey INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE groups ADD COLUMN used INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE groups ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE group_offers (
+        uid BLOB NOT NULL, giver BLOB NOT NULL, epoch INTEGER NOT NULL, state TEXT NOT NULL,
+        by_root BLOB, before TEXT NOT NULL DEFAULT '', names TEXT NOT NULL DEFAULT '[]',
+        relays TEXT NOT NULL DEFAULT '[]', left INTEGER NOT NULL DEFAULT 0, first_ms INTEGER NOT NULL,
+        past INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (uid, giver)
+    );
+    CREATE TABLE group_offer_keys (
+        uid BLOB NOT NULL, giver BLOB NOT NULL, epoch INTEGER NOT NULL, key BLOB NOT NULL,
+        PRIMARY KEY (uid, giver, epoch)
+    );
+    CREATE INDEX group_offer_keys_epoch ON group_offer_keys(uid, epoch);
+    CREATE TABLE group_said (
+        device BLOB PRIMARY KEY, answer INTEGER NOT NULL, listed INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE group_dropped (uid BLOB NOT NULL, giver BLOB NOT NULL, PRIMARY KEY (uid, giver));
+    CREATE TABLE group_left_out (uid BLOB NOT NULL, device BLOB NOT NULL, PRIMARY KEY (uid, device));
+    CREATE TABLE group_events_waiting (
+        env_id TEXT PRIMARY KEY, uid BLOB NOT NULL, epoch INTEGER NOT NULL, sender BLOB NOT NULL,
+        hlc_ms INTEGER NOT NULL, body TEXT NOT NULL, json TEXT NOT NULL, stored_ms INTEGER NOT NULL,
+        tried INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX group_events_waiting_uid ON group_events_waiting(uid, epoch);
+    CREATE TRIGGER group_event_try_state AFTER UPDATE ON groups
+    WHEN NEW.epoch != OLD.epoch OR NEW.members != OLD.members OR NEW.basis != OLD.basis
+        OR NEW.left != OLD.left BEGIN
+        UPDATE group_events_waiting SET tried = 0 WHERE uid = NEW.uid;
+    END;
+    CREATE TRIGGER group_event_try_offer AFTER UPDATE ON group_offers WHEN NEW.state != OLD.state BEGIN
+        UPDATE group_events_waiting SET tried = 0 WHERE uid = NEW.uid;
+    END;
+    CREATE TRIGGER group_event_try_settled AFTER DELETE ON group_offers BEGIN
+        UPDATE group_events_waiting SET tried = 0 WHERE uid = OLD.uid;
+    END;
+    CREATE TRIGGER group_event_try_answer AFTER INSERT ON group_said BEGIN
+        UPDATE group_events_waiting SET tried = 0;
+    END;
+    CREATE TRIGGER group_event_try_other_answer AFTER UPDATE ON group_said BEGIN
+        UPDATE group_events_waiting SET tried = 0;
+    END;
+    CREATE TRIGGER group_event_try_new_contact AFTER INSERT ON contacts BEGIN
+        UPDATE group_events_waiting SET tried = 0 WHERE sender = NEW.root;
+    END;
+    CREATE TRIGGER group_event_try_contact AFTER UPDATE ON contacts WHEN NEW.state != OLD.state BEGIN
+        UPDATE group_events_waiting SET tried = 0 WHERE sender = NEW.root;
+    END;
+    ALTER TABLE group_waiting ADD COLUMN tried INTEGER NOT NULL DEFAULT 0;
+    CREATE TRIGGER group_try_key AFTER INSERT ON group_keys BEGIN
+        UPDATE group_waiting SET tried = 0 WHERE uid = NEW.uid AND epoch = NEW.epoch;
+    END;
+    CREATE TRIGGER group_try_offer_key AFTER INSERT ON group_offer_keys BEGIN
+        UPDATE group_waiting SET tried = 0 WHERE uid = NEW.uid AND epoch = NEW.epoch;
+    END;
+    CREATE TRIGGER group_try_people AFTER UPDATE ON groups
+    WHEN NEW.members != OLD.members OR NEW.basis != OLD.basis BEGIN
+        UPDATE group_waiting SET tried = 0 WHERE uid = NEW.uid;
+    END;
+    CREATE TRIGGER group_try_offer AFTER UPDATE ON group_offers WHEN NEW.state != OLD.state BEGIN
+        UPDATE group_waiting SET tried = 0 WHERE uid = NEW.uid;
+    END;
+    "#,
 ];
 
 /// An open store.
