@@ -332,6 +332,14 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         held INTEGER NOT NULL, PRIMARY KEY (env_id, device)
     );
     "#,
+    // 24: which device was told of which revocation (§4.7.1), and in which envelope. Empty at
+    // first, so everyone is told once more: devices linked before this catch up.
+    r#"
+    CREATE TABLE revocation_told (
+        device BLOB NOT NULL, root BLOB NOT NULL, revoked BLOB NOT NULL, env_id TEXT NOT NULL,
+        PRIMARY KEY (device, root, revoked)
+    );
+    "#,
 ];
 
 /// An open store.

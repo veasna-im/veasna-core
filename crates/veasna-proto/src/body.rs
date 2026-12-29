@@ -347,6 +347,10 @@ pub struct Body {
     /// Personal pins on all own devices (§7.4). Own notes only.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub own_pins: Option<crate::pins::OwnPins>,
+    /// Revocations (§2.3, 160 bytes, hex) this device holds, for the account's other devices
+    /// (§4.7.1). Own notes only. Each one proves itself.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub revocations_hex: Option<Vec<String>>,
 }
 
 /// The longest text one message carries, in characters. A longer text goes as several messages
