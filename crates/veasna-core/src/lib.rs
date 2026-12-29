@@ -265,6 +265,12 @@ pub enum Event {
         contact_hex: String,
         by_me: bool,
     },
+    /// Groups were read on another device of this account (§7.2.2): their unread counts went down.
+    /// A mark can stop before the newest message: take back a notification only when nothing is
+    /// unread any more.
+    GroupsRead {
+        groups_hex: Vec<String>,
+    },
     /// A name or picture changed (a contact's, or ours from another device).
     ProfileChanged {
         root_hex: String,

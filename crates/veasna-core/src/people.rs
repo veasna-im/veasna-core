@@ -87,8 +87,9 @@ impl Core {
 
     /// Marks a chat read up to its newest incoming message and tells the contact (and our other
     /// devices) with a `read_up_to_ms` note. Call it only while the chat is on screen and the
-    /// window is visible. Returns false when there was nothing new to mark. This includes messages the
-    /// app may not have shown yet: an app that shows a chat uses [`Core::mark_read_to`].
+    /// window is visible. Returns false when there was nothing new to mark. For a group only our other
+    /// devices are told, with [`Core::send_group_reads`] (§7.2.2). This includes messages the app may
+    /// not have shown yet: an app that shows a chat uses [`Core::mark_read_to`].
     pub fn mark_read(&mut self, with: &PublicKey, now_ms: i64) -> Result<bool> {
         let conv = self.conv_of(with)?;
         let newest: Option<i64> = self.store.db.query_row(
@@ -134,7 +135,7 @@ impl Core {
         }
         let Some(newest) = newest else { return Ok(false) };
         if group {
-            return self.mark_group_read(with, newest);
+            return self.mark_group_read(with, newest, now_ms);
         }
         let n = self.store.db.execute(
             "UPDATE contacts SET my_read_ms = ?2 WHERE root = ?1 AND my_read_ms < ?2",

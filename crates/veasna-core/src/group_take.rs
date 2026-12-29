@@ -49,22 +49,8 @@ impl Core {
         let mut events: Vec<Event> =
             changed.into_iter().map(|group_hex| Event::GroupChanged { group_hex }).collect();
         let reads = part.reads.iter().filter_map(|r| Some((r.uid().ok()?, r.read_ms)));
-        events.extend(self.take_group_marks(reads, now_ms)?);
-        Ok(events)
-    }
-
-    /// Takes read marks from another own device's sync message.
-    pub(crate) fn take_group_marks(
-        &self,
-        marks: impl Iterator<Item = ([u8; 32], i64)>,
-        now_ms: i64,
-    ) -> Result<Vec<Event>> {
-        let mut events = Vec::new();
-        for (uid, read_ms) in marks.take(MAX_GROUPS) {
-            if self.take_group_read(&uid, read_ms, now_ms)? {
-                events.push(Event::GroupChanged { group_hex: hex::encode(uid) });
-            }
-        }
+        let read = self.take_group_marks(reads.take(MAX_GROUPS), now_ms)?;
+        events.extend(Some(read).filter(|e| *e != Event::Ignored));
         Ok(events)
     }
 
@@ -365,7 +351,8 @@ mod tests {
         let s = state(&c, "Trip", 1, 1);
         take(&mut c, s);
         let mark = |c: &Core, uid: [u8; 32], ms: i64| {
-            c.take_group_marks(std::iter::once((uid, ms)), T0).expect("mark").len()
+            let ev = c.take_group_marks(std::iter::once((uid, ms)), T0).expect("mark");
+            usize::from(ev == Event::GroupsRead { groups_hex: vec![hex::encode(uid)] })
         };
         assert_eq!(mark(&c, UID, T0 - 5), 1);
         assert_eq!(mark(&c, UID, T0 - 5), 0);

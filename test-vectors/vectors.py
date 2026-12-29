@@ -1087,6 +1087,8 @@ def main():
         "cert_announcement": cert_announcement(A, a_cert, T0),
         "link": link_vectors(),
         "quick_drop": quick_drop_vectors(T0, a_sign, a_enc, a_cert, b_sign, b_enc, b_cert),
+        "group_reads": {"body_json": json.dumps({"p2p_only": True, "group_reads": [
+            {"group_uid_hex": "33" * 32, "read_ms": T0}]}, separators=(",", ":"))},
         "own_pins": own_pins_vectors(T0, a_root, a_sign, a_cert, b_root, b_sign, b_cert),
         "mldsa": mldsa_vectors(T0, a_root, a_sign, a_cert, sig_input, rl_seed,
                                b"imcloud-relay-list-v1\0" + list_str.encode()),

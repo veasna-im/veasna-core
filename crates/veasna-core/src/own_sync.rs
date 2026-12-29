@@ -102,16 +102,16 @@ impl Core {
         let room = MAX_REPLY_BYTES.saturating_sub(bytes);
         out.groups = Some(GroupPart::marker());
         let Some(list) = &theirs.list else { return Ok(out) };
-        let marks = list.iter().filter_map(|l| Some((l.uid().ok()?, l.read_ms)));
+        let marks = list.iter().take(MAX_GROUPS).filter_map(|l| Some((l.uid().ok()?, l.read_ms)));
         let given = self
             .take_group_marks(marks, now_ms)
-            .and_then(|events| Ok((events, self.answer_list(list, theirs.more, room, now_ms)?)));
+            .and_then(|read| Ok((read, self.answer_list(list, theirs.more, room, now_ms)?)));
         match given {
-            Ok((events, given)) => {
+            Ok((read, given)) => {
                 out.envelopes.extend(given.envelopes);
                 out.want.extend(given.want);
                 out.groups = Some(given.part);
-                out.events = events;
+                out.events.extend(Some(read).filter(|e| *e != Event::Ignored));
             }
             Err(e) => tracing::warn!("groups for another device of ours: {e}"),
         }

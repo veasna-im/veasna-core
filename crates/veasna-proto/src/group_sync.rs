@@ -21,6 +21,8 @@ pub const MAX_KEYS: usize = 1000;
 pub const MAX_RANGES: usize = 200;
 /// The most message ids listed for one group, the newest ones.
 pub const MAX_IDS: usize = 4000;
+/// The most groups in one `group_reads` note (§7.2.2).
+pub const MAX_READS: usize = 200;
 /// The most message ids in one list.
 pub const MAX_IDS_ALL: usize = 16_000;
 

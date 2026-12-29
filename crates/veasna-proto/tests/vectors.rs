@@ -1217,6 +1217,18 @@ fn groups_admins() {
 }
 
 #[test]
+fn group_reads() {
+    use veasna_proto::body::Body;
+    use veasna_proto::group_sync::GroupRead;
+    let v = v();
+    let json = v["group_reads"]["body_json"].as_str().expect("body");
+    let read = GroupRead { group_uid_hex: "33".repeat(32), read_ms: 1_767_225_600_000 };
+    let body = Body::parse(json);
+    assert_eq!(body.group_reads, Some(vec![read.clone()]));
+    assert_eq!(Body::note(|b| b.group_reads = Some(vec![read])).to_json(), json);
+}
+
+#[test]
 fn own_pins() {
     use std::collections::BTreeMap;
     use veasna_proto::body::Body;

@@ -3499,6 +3499,9 @@
       "hello_alice_wire": "0014faadfbdbcea6d2e51c8074cf2f8c017f5545592d01b180854359b44a12377b9ee80c0e5887a9dc9214c52443ef0b93e329ded8310fb33d2136354a825f7be4c27974ed37991ed6cced8a941e1a5fcfc3c51abf6d129ef66aa8682ecd4e77023f9de9df9087b575243762ae30d37a22616c9d5b76fff0dc0a4353e39cf35e82e5db4c4a590c64070bcac0327a842155fdbe52ac3a283e38108a89a1fc9112ad7db85ce124014c134a68c8950de47e9069224352333004561aca85ab528cd37f1c4c5c95bdf351041c79b93ba0c912b5062499f0c6f0ce7ebb2bc3f7f8f01aac46a8391e401e34c58dabab9c5078dc2f84f3d8eebf57deca4b838139b6248ecd887ae3f8123130d9ba62e77fe64c22b8a34f90b8618facc7d1b9ee31c27a9fe6f43404594fdbd6076fa0c637ee734118293726f9d804434f5f1567f16e94860da1502d387ee6b8309fac1cc65b49366d5d2df348c56149da962ad31bf273d9b9104ec295a5073f7579ba344daf35433dd326825961baa40bd9fc080e9420d4c597fdd0af9373adaf808024315d217d68c77dee7b9d481c6144f2066a91a99843cb9db78f21d570a8bbdad9e72166e2b544dbf5215218ece3f5685ac0aa4750a29c5feac69b54846f"
     }
   },
+  "group_reads": {
+    "body_json": "{\"p2p_only\":true,\"group_reads\":[{\"group_uid_hex\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"read_ms\":1767225600000}]}"
+  },
   "own_pins": {
     "input": "alice's device 1 (the alice keys) seals own-device notes (\u00a77.1) to her device 2 (sign seed 04 x 32, enc sk 05 x 32) and the account-sync key; note n has hlc T0+1000+n, random_id 500+n, CEK (70+n) x 32, payload nonce (80+n) x 12, wraps ((90+n) x 32, (a0+n) x 12) and ((b0+n) x 32, (c0+n) x 12). The last one is sealed by bob's device into alice's own conversation. Device 2 applies them in order at now_ms.",
     "now_ms": 1767229200000,

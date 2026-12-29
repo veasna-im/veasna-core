@@ -1106,6 +1106,10 @@ impl Node {
             if let Err(e) = self.core().run_group_tasks(now_ms()) {
                 tracing::debug!("group tasks: {e}");
             }
+            // What was read in groups here, for our other devices (§7.2.2).
+            if let Err(e) = self.core().send_group_reads(now_ms()) {
+                tracing::debug!("read marks of groups: {e}");
+            }
             // Unanswered contact requests go again, above all once we can be reached (§3.3).
             match self.core().resend_requests(now_ms()) {
                 Ok(n) if n > 0 => tracing::debug!("sent {n} unanswered contact requests again"),

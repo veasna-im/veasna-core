@@ -1303,8 +1303,10 @@ impl Core {
         }
         let last = self.messages(uid, 1)?.pop();
         let unread: u32 = self.store.db.query_row(
-            "SELECT count(*) FROM messages WHERE conv = ?1 AND outgoing = 0 AND deleted = 0 AND hlc_ms > ?2",
-            params![&uid[..], read_ms],
+            // A message dated far ahead can't be marked read yet (§7.2.2), so it doesn't count yet.
+            "SELECT count(*) FROM messages WHERE conv = ?1 AND outgoing = 0 AND deleted = 0
+             AND hlc_ms > ?2 AND hlc_ms <= ?3",
+            params![&uid[..], read_ms, now_ms + crate::group_reads::MAX_AHEAD_MS],
             |r| r.get(0),
         )?;
         Ok(Some(Group {
@@ -1338,14 +1340,6 @@ impl Core {
             updated_ms,
             muted_until_ms: self.muted_until(uid)?,
         }))
-    }
-
-    /// Marks a group read on this device up to a time. Groups send no read notes (§4.8.3).
-    pub(crate) fn mark_group_read(&mut self, uid: &[u8; 32], newest: i64) -> Result<bool> {
-        Ok(self.store.db.execute(
-            "UPDATE groups SET my_read_ms = ?2 WHERE uid = ?1 AND my_read_ms < ?2",
-            params![&uid[..], newest],
-        )? > 0)
     }
 
     /// A member is in the group's current list (for delivery reports).

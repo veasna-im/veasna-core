@@ -408,6 +408,13 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         UPDATE group_change SET n = n + 1 WHERE id = 1;
     END;
     "#,
+    // 29: read marks of groups for the other own devices (§7.2.2): how far a group was read on this
+    // device and when, and how far the notes sent so far say.
+    r#"
+    ALTER TABLE groups ADD COLUMN read_here_ms INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE groups ADD COLUMN read_at_ms INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE groups ADD COLUMN read_sent_ms INTEGER NOT NULL DEFAULT 0;
+    "#,
 ];
 
 /// An open store.

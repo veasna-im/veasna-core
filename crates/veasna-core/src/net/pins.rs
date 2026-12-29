@@ -1,5 +1,5 @@
-//! Sends pins to the account's other devices (PROTOCOL §7.4): marked rows leave within about
-//! 3 s, and a pins snapshot is asked for at most once a day.
+//! Sends pins (PROTOCOL §7.4) and read marks of groups (§7.2.2) to the account's other devices:
+//! marked rows leave within about 3 s, and a pins snapshot is asked for at most once a day.
 
 use super::{Node, now_ms};
 use std::sync::Arc;
@@ -11,7 +11,8 @@ const PINS_EVERY_BACKGROUND: Duration = Duration::from_secs(30);
 
 impl Node {
     /// Sends marked pin rows every few seconds and asks for a snapshot when the last ask is a day
-    /// old. Only a local pin or unpin marks a row, so this loop sends nothing on its own.
+    /// old, and the read marks of groups that had to wait for their next note. Only a local pin,
+    /// unpin or reading marks a row, so this loop sends nothing on its own.
     pub(super) async fn pins_loop(self: Arc<Self>) {
         loop {
             let sent = {
@@ -29,6 +30,13 @@ impl Node {
                 }
                 // The rows stay marked and go with the next try.
                 Err(e) => tracing::debug!("pin notes: {e}"),
+            }
+            let reads = self.core().send_group_reads(now_ms());
+            match reads {
+                Ok(false) => {}
+                Ok(true) => self.kick(),
+                // The marks stay and go with the next try.
+                Err(e) => tracing::debug!("read marks of groups: {e}"),
             }
             let every = if self.in_background() { PINS_EVERY_BACKGROUND } else { PINS_EVERY };
             tokio::time::sleep(every).await;

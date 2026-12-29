@@ -288,6 +288,20 @@ pub fn trip() -> Trip {
     Trip { phone, bob, chan, uid }
 }
 
+/// Hands everything `from` has queued for `to`'s device over directly, without its relay mailbox.
+pub fn direct(from: &mut Core, to: &mut Core, now: i64) -> Vec<Event> {
+    let mut events = Vec::new();
+    for o in from.due(now).expect("due") {
+        if o.device_sign_pub != to.cert().device_sign_pub {
+            continue;
+        }
+        let ids: Vec<String> = o.envelopes.iter().map(|e| e.id.clone()).collect();
+        events.extend(o.envelopes.iter().filter_map(|e| to.receive(e, now).ok()));
+        from.delivered(&o.device_sign_pub, &ids).expect("delivered");
+    }
+    events
+}
+
 /// The envelopes queued by `of` for everyone, and for its own relay mailbox.
 pub fn queued(of: &Core, now: i64) -> usize {
     of.due(now).expect("due").iter().map(|o| o.envelopes.len()).sum::<usize>()

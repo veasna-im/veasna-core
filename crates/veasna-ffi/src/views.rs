@@ -18,7 +18,8 @@ pub struct AppStatus {
 }
 
 /// One change for the app. `kind`: `request`, `accepted`, `message`, `updated`, `file`, `read`,
-/// `profile`, `badges`, `refresh`, `devices`, `removed` (this device was removed: read `status`), `nearby` (Nearby changed: read `nearby_state`), or for a code this phone showed `paired` (with the
+/// `profile`, `badges`, `refresh`, `devices`, `group`, `group_invite`, `group_read` (a group, in
+/// `contact_hex`, was read on another device: take back its notification when nothing in it is unread any more), `removed` (this device was removed: read `status`), `nearby` (Nearby changed: read `nearby_state`), or for a code this phone showed `paired` (with the
 /// new contact) or `pair_failed` (with `error`).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct UiEvent {
@@ -44,8 +45,9 @@ impl UiEvent {
         }
     }
 
-    pub(crate) fn of(ev: Event) -> Option<Self> {
-        Some(match ev {
+    /// What the app is told of an event: nothing, one change, or one per group.
+    pub(crate) fn of(ev: Event) -> Vec<Self> {
+        vec![match ev {
             Event::ContactRequest { root_hex, name, note } => {
                 Self { name, note, ..Self::simple("request", &root_hex) }
             }
@@ -67,9 +69,12 @@ impl UiEvent {
             Event::GroupChanged { group_hex } => Self::simple("group", &group_hex),
             Event::GroupInvite { group_hex, .. } => Self::simple("group_invite", &group_hex),
             Event::Duplicate | Event::Ignored | Event::RelaysChanged | Event::RelayAdminInvited => {
-                return None;
+                return Vec::new();
             }
-        })
+            Event::GroupsRead { groups_hex } => {
+                return groups_hex.iter().map(|g| Self::simple("group_read", g)).collect();
+            }
+        }]
     }
 }
 
@@ -720,4 +725,18 @@ pub struct LinkPreviewView {
     pub picture: Vec<u8>,
     /// A video: draw a play button on the picture.
     pub video: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_group_read_elsewhere_is_one_change() {
+        let ev = Event::GroupsRead { groups_hex: vec!["aa".into(), "bb".into()] };
+        let ui: Vec<String> =
+            UiEvent::of(ev).into_iter().map(|u| format!("{} {}", u.kind, u.contact_hex)).collect();
+        assert_eq!(ui, ["group_read aa", "group_read bb"]);
+        assert!(UiEvent::of(Event::Ignored).is_empty());
+    }
 }

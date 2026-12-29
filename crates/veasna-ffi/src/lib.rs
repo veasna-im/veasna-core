@@ -328,7 +328,7 @@ impl Messenger {
                         break;
                     }
                     Ok(ev) => {
-                        if let Some(ui) = UiEvent::of(ev) {
+                        for ui in UiEvent::of(ev) {
                             this.emit(ui);
                         }
                     }
@@ -1229,7 +1229,8 @@ impl Messenger {
     }
 
     /// Marks a chat read up to the newest message the person has seen, and nothing after it: the
-    /// contact's app shows ✓✓ (PROTOCOL §4.5). For contacts and groups.
+    /// contact's app shows ✓✓ (PROTOCOL §4.5). For a group only the account's other devices hear of
+    /// it (§7.2.2).
     pub async fn mark_read_to(&self, root_hex: String, message_id: i64) -> Res<()> {
         let node = self.node().await?;
         if node.core().mark_read_to(&root_of(&root_hex)?, message_id, now()).map_err(plain)? {

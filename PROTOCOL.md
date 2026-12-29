@@ -855,6 +855,7 @@ The body is JSON. Unknown fields MUST be ignored. Fields Lite v0.1 sends or read
 | `mailbox_helper` | §9.3 | note | Where my offline mail waits |
 | `net_hint` | object | note to own mailbox, own devices only | Same-LAN path (§7.3) |
 | `own_pins` | §7.4 | note to own mailbox, own devices only | Personal pins on all own devices |
+| `group_reads` | §7.2.2 | note to own mailbox, own devices only | How far I have read my groups |
 | `revocations_hex` | §4.7.1 | note to own mailbox, own devices only | Removed devices, for devices linked later |
 
 **Long text.** A text over 4,096 characters (Unicode scalar values) goes as several `message`
@@ -1161,7 +1162,8 @@ which a receiver without post-quantum keys ignores. Vector: `groups.message` (wi
 **Body.** The same fields as a 1:1 message (§4.5): `text`, `reply_to_id`, `blob`,
 `edit_target_id`, `delete_target_id`, `reaction_target_id`, `reaction_emoji`. ImCloud also sets
 `p2p_only: true` and `sender_name` on every P2P group envelope. Notes (an `edit` with no target)
-work the same way; `read_up_to_ms` isn't used in groups.
+work the same way; `read_up_to_ms` isn't used in groups. Members never hear who has read what; only the
+reader's own devices do (§7.2.2).
 
 **Opening a group envelope:**
 
@@ -2367,6 +2369,33 @@ fields = {title, members_hex, order_hex, admins_hex, owner_hex?, prev_owner_hex?
 **Older apps.** An app that doesn't know the field ignores it and leaves it out of its own messages, so it
 is never sent anything about groups here. Its contacts and 1:1 history go on as before.
 
+#### 7.2.2 Read groups
+
+When a person reads a group on one device, its unread count clears on their others. The device sends an
+own-device note (§7.1) with this field alone (§4.5):
+
+```json
+{"p2p_only":true,"group_reads":[{"group_uid_hex":"…","read_ms":1767225600000}]}
+```
+
+`read_ms` is the `hlc_ms` of the newest message read. Vector: `group_reads`.
+
+- **Sealing:** as in §7.1, but only to the known devices of the account, **not** to the account-sync key.
+  It expires after 30 days, and goes directly to each other own device and to the own relay mailbox.
+- **Sending:** only reading on this device makes a note, never taking a mark. At most one note goes out
+  per 10 seconds, with only the latest mark of each group; the first goes at once. What doesn't fit
+  (§11) goes in the next one. A mark counts as sent once its note is queued. Nothing answers a note, and it
+  isn't sent again because no answer came.
+- **Taking:** a mark only moves forward; an equal or earlier one changes nothing. A mark for a group not
+  known here, or more than 10 minutes ahead of the receiver's clock (§12), is ignored. Messages newer than
+  the mark stay unread.
+- **Clocks:** a device never sends a mark later than its own clock. When the newest message read is dated
+  later, the mark names the newest one that isn't, and the rest follows when its time has come. A message
+  dated more than 10 minutes ahead is neither marked read nor counted as unread until then.
+- **A missed note:** the first device to fetch a note from the own mailbox clears it there (§9.2), so another
+  one can miss it. The marks in the group lists (§7.2.1) make up for that.
+- The note is never part of the history that is handed on. Apps that don't know the field ignore it.
+
 ### 7.3 Same-LAN direct path between own devices
 
 Two devices of one account on the same network should talk over the LAN, not through a relay
@@ -3006,6 +3035,7 @@ stays.
 | Groups in a sync | 500; ids of 4,000 messages per group and 16,000 in all; 4 MiB of envelopes and state per group in one answer (§7.2.1) |
 | A group's state in a sync | 64 KiB; keys of the newest 1,000 epochs (§7.2.1) |
 | Group messages waiting for their key | 2,000 and 8 MiB per group, 8,000 and 32 MiB in all, 30 days; 200 and 4 MiB per device of a stranger (§4.8.3) |
+| Groups per `group_reads` note | 200, and the envelope under 64 KiB; one note per 10 seconds (§7.2.2) |
 | Revocations per own-device note | 100, the 32 newest per account (§4.7.1) |
 | Items per `own_pins` note | 200, and the envelope under 64 KiB (§7.4) |
 | Items per `own_pins` snapshot answer | 2,000 (§7.4) |
@@ -3033,6 +3063,7 @@ HLC (§4.1) keeps a device's own envelopes in order even when its clock steps ba
 |---|---|
 | 2026-12-29 | §3.3 and §6.2: mail that comes before a `contact_accept` waits for it, and a sender puts its accept first. No format change. |
 | 2026-12-29 | §4.5: edits, deletes and reactions count in any order. §7.1: a newly linked device keeps mail that comes before its contacts. No format change. |
+| 2026-12-29 | §7.2.2 Read groups (new): reading a group on one device clears its unread count on the account's others, with an own-device note that has the new optional field `group_reads` alone. Members are told nothing. Older apps ignore it; no version bump. |
 | 2026-12-29 | §7.2.1 Groups in the history sync (new): a newly linked device gets the account's groups, their keys and older messages from another own device. New optional field `groups` in `sync_offer`, `sync_reply` and `sync_wanted`; it goes only to devices that send it too. §4.8.3: limits by size for messages that wait for a key. §4.8.6: such a device sends the members who aren't contacts one `group_devices` note. Older apps ignore the field; no version bump. |
 | 2026-12-27 | §4.7.1: a device linked after a removal hears of it. Each device tells every other own device the revocations it holds (own-device note, new optional field `revocations_hex`), and every device of a contact or group member its account's own ones, each once (§4.8.6 entries: new optional field `revocations_hex`). The receiver verifies each one. Optional fields; no version bump. |
 | 2026-12-27 | §7.2: history from an own device is judged by the time it was signed, so messages stay good after their certificate ends or their device is removed; refused envelopes are remembered. §2.3 points there. No format change. |

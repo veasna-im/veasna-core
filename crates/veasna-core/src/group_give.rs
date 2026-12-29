@@ -60,12 +60,6 @@ fn shares(held: &[usize]) -> Vec<usize> {
     out
 }
 
-/// The read mark of a group for our other devices; 0 when there is none. Never one later than this
-/// device's clock.
-fn mark_to_tell(g: &HeldGroup, now_ms: i64) -> i64 {
-    if g.read_ms > now_ms { 0 } else { g.read_ms.max(0) }
-}
-
 impl Core {
     /// Every group known here: those the account is in first, the most recent first.
     pub(crate) fn held_groups(&self) -> Result<Vec<HeldGroup>> {
@@ -116,7 +110,7 @@ impl Core {
                 }
                 l.skip = self.not_taken(&g.uid, l.from_ms, skips.min(MAX_IDS))?;
                 skips -= l.skip.len();
-                l.read_ms = mark_to_tell(g, now_ms);
+                l.read_ms = self.mark_to_tell(&g.uid, g.read_ms, now_ms)?;
                 (l.ids, l.hlcs) = ids.into_iter().map(|m| (m.0, m.1)).unzip();
             }
             out.push(l);
@@ -174,7 +168,7 @@ impl Core {
         if state.is_none() && (their.is_none() || (cut && their.is_some_and(|t| t.left))) {
             return Ok(());
         }
-        let read_ms = mark_to_tell(g, now_ms);
+        let read_ms = self.mark_to_tell(&g.uid, g.read_ms, now_ms)?;
         if read_ms > their.map_or(0, |t| t.read_ms) {
             out.part.reads.push(GroupRead { group_uid_hex: hex::encode(g.uid), read_ms });
         }
