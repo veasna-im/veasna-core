@@ -1243,6 +1243,27 @@ fn group_approvals() {
 }
 
 #[test]
+fn group_key_proof() {
+    use veasna_proto::group_sync::{GroupList, key_proof};
+    let v = v();
+    let (a, b, ac, _) = certs(&v);
+    let (root, from) = (ac.user_root_pub, a.dev.sign_public());
+    let to = DeviceKeys::from_secrets(&[4; 32], &[5; 32]).sign_public();
+    let k: [u8; 32] = bytes(&v["group_key_proof"]["group_key_hex"]).try_into().expect("key");
+    let l: GroupList = serde_json::from_value(v["group_key_proof"]["entry"].clone()).expect("entry");
+    let proof = key_proof(&k, &root, &[0x33; 32], 3, &from, &to);
+    assert_eq!(l.key_proof, Some(hex::encode(proof)));
+    assert!(l.proves(&k, &root, &from, &to));
+    // It holds only for this key, account and pair of devices, in this direction, and for this epoch.
+    assert!(!l.proves(&[0x67; 32], &root, &from, &to));
+    assert!(!l.proves(&k, &b.root.public(), &from, &to));
+    assert!(!l.proves(&k, &root, &to, &from));
+    assert!(!GroupList { epoch: 4, ..l.clone() }.proves(&k, &root, &from, &to));
+    assert!(!GroupList { group_uid_hex: "34".repeat(32), ..l.clone() }.proves(&k, &root, &from, &to));
+    assert!(!GroupList { key_proof: None, ..l }.proves(&k, &root, &from, &to));
+}
+
+#[test]
 fn own_pins() {
     use std::collections::BTreeMap;
     use veasna_proto::body::Body;

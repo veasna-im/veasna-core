@@ -71,7 +71,7 @@ impl Core {
         let mut round = SyncRound { change: self.group_changes()?, ..SyncRound::default() };
         let mut groups = self.group_marker(device)?;
         if !groups.wait && self.is_own_device(device, now_ms)? && self.group_round_due(device, now_ms)? {
-            match self.group_list(now_ms) {
+            match self.group_list(device, now_ms) {
                 Ok((list, more)) => {
                     groups.list = Some(list);
                     groups.more = more;
@@ -113,6 +113,7 @@ impl Core {
             if !part.wait {
                 part.approvals = self.approvals_for(device)?;
             }
+            self.note_shared_list(list, device)?;
             let room = MAX_REPLY_BYTES.saturating_sub(bytes);
             match self.answer_groups(list, theirs.more, peer, room, now_ms) {
                 Ok((read, given)) => {
@@ -315,7 +316,7 @@ impl Core {
             return Ok(SyncTaken { count, events, group_events: Vec::new() });
         }
         let group_events = match groups {
-            Some(part) => self.take_group_part(part, now_ms)?,
+            Some(part) => self.take_group_part(part, &peer.device_sign_pub, now_ms)?,
             None => Vec::new(),
         };
         let (count, events) = self.take_history(envelopes, peer, now_ms);

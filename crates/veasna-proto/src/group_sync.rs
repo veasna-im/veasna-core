@@ -10,7 +10,9 @@ use crate::group_approval::GroupApproval;
 use crate::identity::PublicKey;
 use crate::util::hex_n;
 use crate::{Error, Result};
+use hkdf::Hkdf;
 use serde::{Deserialize, Serialize};
+use sha2::Sha256;
 
 /// The most groups in one list, and states in one answer.
 pub const MAX_GROUPS: usize = 500;
@@ -99,9 +101,45 @@ pub struct GroupList {
     /// The group was read up to here.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub read_ms: i64,
+    /// In a `list`: [`key_proof`] for `epoch`, from the device that sends the list to the one it goes to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_proof: Option<String>,
+}
+
+/// What a device sends to show that it holds the key of a group's epoch, without the key (§7.2.1).
+/// `from` and `to` are the signing keys of the two devices: it says nothing from or to another one.
+pub fn key_proof(
+    group_key: &[u8; 32],
+    root: &PublicKey,
+    group_uid: &[u8; 32],
+    epoch: u64,
+    from: &PublicKey,
+    to: &PublicKey,
+) -> [u8; 32] {
+    let mut info = Vec::with_capacity(4 * 32 + 8);
+    info.extend_from_slice(root);
+    info.extend_from_slice(group_uid);
+    info.extend_from_slice(&epoch.to_be_bytes());
+    info.extend_from_slice(from);
+    info.extend_from_slice(to);
+    let mut out = [0u8; 32];
+    let _ = Hkdf::<Sha256>::new(Some(b"veasna-group-key-proof-v1"), group_key).expand(&info, &mut out);
+    out
+}
+
+/// Compares secrets in constant time.
+pub fn same_secret(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    a.iter().zip(b).fold(0, |diff, (x, y)| diff | (x ^ y)) == 0
 }
 
 impl GroupList {
+    /// Whether this entry proves that `from`, which sent it to `to`, holds `group_key` for its epoch.
+    pub fn proves(&self, group_key: &[u8; 32], root: &PublicKey, from: &PublicKey, to: &PublicKey) -> bool {
+        let (Ok(uid), Some(proof)) = (self.uid(), &self.key_proof) else { return false };
+        hex_n(proof, "key_proof")
+            .is_ok_and(|p| same_secret(&p, &key_proof(group_key, root, &uid, self.epoch, from, to)))
+    }
+
     /// The group's id.
     pub fn uid(&self) -> Result<[u8; 32]> {
         hex_n(&self.group_uid_hex, "group_uid_hex")

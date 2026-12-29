@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use veasna_proto::envelope::Envelope;
 use veasna_proto::group_sync::{
     GroupList, GroupPart, GroupRead, GroupState, MAX_GROUPS, MAX_IDS, MAX_IDS_ALL, MAX_KEYS, MAX_STATE_JSON,
-    StateFields, ranges,
+    StateFields, key_proof, ranges,
 };
 use veasna_proto::identity::PublicKey;
 
@@ -83,8 +83,8 @@ impl Core {
         Ok(out)
     }
 
-    /// The list for another own device, and whether more groups are held than it names.
-    pub(crate) fn group_list(&self, now_ms: i64) -> Result<(Vec<GroupList>, bool)> {
+    /// The list for the own device `to`, and whether more groups are held than it names.
+    pub(crate) fn group_list(&self, to: &PublicKey, now_ms: i64) -> Result<(Vec<GroupList>, bool)> {
         let mut groups = self.held_groups()?;
         let more = groups.len() > MAX_GROUPS;
         groups.truncate(MAX_GROUPS);
@@ -111,6 +111,10 @@ impl Core {
                 l.skip = self.not_taken(&g.uid, l.from_ms, skips.min(MAX_IDS))?;
                 skips -= l.skip.len();
                 l.read_ms = self.mark_to_tell(&g.uid, g.read_ms, now_ms)?;
+                l.key_proof = self.group_key(&g.uid, g.epoch)?.map(|k| {
+                    let me = self.cert().device_sign_pub;
+                    hex::encode(key_proof(&k, &self.root(), &g.uid, g.epoch, &me, to))
+                });
                 (l.ids, l.hlcs) = ids.into_iter().map(|m| (m.0, m.1)).unzip();
             }
             out.push(l);
@@ -579,7 +583,7 @@ mod tests {
     fn a_list_names_the_newest_messages_and_how_far_back_it_goes() {
         let (c, uid, env) = device();
         messages(&c, &uid, &env, 4100, 0);
-        let (list, more) = c.group_list(T0 + HOUR).expect("list");
+        let (list, more) = c.group_list(&[9; 32], T0 + HOUR).expect("list");
         assert!(!more && list.len() == 1);
         let l = &list[0];
         assert_eq!((l.ids.len(), l.hlcs.len()), (MAX_IDS, MAX_IDS));
@@ -593,7 +597,7 @@ mod tests {
             group(&c, &[g; 32], 1);
             messages(&c, &[g; 32], &env, 4100, 0);
         }
-        let (list, _) = c.group_list(T0 + HOUR).expect("list");
+        let (list, _) = c.group_list(&[9; 32], T0 + HOUR).expect("list");
         assert_eq!(list.iter().map(|l| l.ids.len()).sum::<usize>(), MAX_IDS_ALL);
         assert!(list.iter().all(|l| l.from_ms > 0 && l.ids.len() == MAX_IDS_ALL / 5));
     }
@@ -606,7 +610,7 @@ mod tests {
             other[..4].copy_from_slice(&g.to_be_bytes());
             group(&c, &other, 1);
         }
-        let (list, more) = c.group_list(T0 + HOUR).expect("list");
+        let (list, more) = c.group_list(&[9; 32], T0 + HOUR).expect("list");
         assert_eq!((list.len(), more), (MAX_GROUPS, true));
         // The other device holds the rest too as far as we know, so it isn't given.
         let given = c.answer_list(&list, more, 12 << 20, T0 + HOUR).expect("answer");

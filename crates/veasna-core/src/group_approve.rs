@@ -342,6 +342,41 @@ mod tests {
         dev
     }
 
+    /// What waits for a device that came onto the list, or was removed, isn't kept (§7.2.2).
+    #[test]
+    fn marks_wait_only_for_devices_that_are_not_on_the_list() {
+        let mut phone = Core::create(open(":memory:"), "Alice", T0).expect("phone");
+        let (root, me) = (phone.root(), phone.cert().device_sign_pub);
+        let [listed, removed, other] = [1, 2, 3].map(|n| another(&phone, T0 + n));
+        for d in [&listed, &removed, &other] {
+            let a = GroupApproval::sign(d, &root, &me, T0 + 5, false);
+            phone.keep_approval(&(me, d.sign_public(), &a)).expect("approval");
+        }
+        phone.remove_own_device(&removed.sign_public(), T0 + 6).expect("remove");
+        let uid = [5; 32];
+        phone
+            .store
+            .db
+            .execute(
+                "INSERT INTO groups (uid, epoch, members, created_ms, updated_ms, read_here_ms, read_at_ms)
+                 VALUES (?1, 1, ?2, ?3, ?3, ?3, ?3)",
+                params![&uid[..], crate::groups::members_json(&[root]), T0 + 7],
+            )
+            .expect("group");
+        for d in [&listed, &removed, &other] {
+            phone.note_shared(&uid, &d.sign_public()).expect("shared");
+        }
+        phone.approve_for_groups(&[listed.sign_public()], T0 + 8).expect("approve");
+        assert!(phone.send_group_reads(T0 + HOUR).expect("send"));
+        let left: Vec<(Vec<u8>, i64)> = {
+            let mut st = phone.store.db.prepare("SELECT device, sent_ms FROM group_shared").expect("sql");
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).expect("rows");
+            rows.map(|r| r.expect("row")).collect()
+        };
+        assert_eq!(left, [(other.sign_public().to_vec(), T0 + 7)]);
+        assert!(!phone.send_group_reads(T0 + 2 * HOUR).expect("again"));
+    }
+
     #[test]
     fn an_app_without_a_list_starts_one_once() {
         let dir = tempfile::tempdir().expect("dir");

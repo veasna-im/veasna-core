@@ -434,6 +434,18 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         UPDATE group_change SET n = n + 1 WHERE id = 1;
     END;
     "#,
+    // 31: own devices that aren't on this one's list (§7.2.2): the groups whose key each of them is known to
+    // hold (it gave state and key, or proved it), and how far it was told they were read here. Leaving a
+    // group ends it.
+    r#"
+    CREATE TABLE group_shared (
+        uid BLOB NOT NULL, device BLOB NOT NULL, sent_ms INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (uid, device)
+    );
+    CREATE TRIGGER group_shared_left AFTER UPDATE ON groups WHEN NEW.left != 0 AND OLD.left = 0 BEGIN
+        DELETE FROM group_shared WHERE uid = NEW.uid;
+    END;
+    "#,
 ];
 
 /// An open store.

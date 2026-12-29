@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use veasna_proto::body::Body;
 use veasna_proto::envelope::DEFAULT_TTL_MS;
 use veasna_proto::group_admin::State;
-use veasna_proto::group_sync::{GroupPart, GroupState, MAX_GROUPS, MAX_STATE_JSON, StateFields};
+use veasna_proto::group_sync::{GroupPart, GroupState, MAX_GROUPS, MAX_STATE_JSON, StateFields, same_secret};
 use veasna_proto::identity::PublicKey;
 
 /// A state that is taken over: it replaces what is held.
@@ -26,19 +26,30 @@ struct NewState {
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Brought {
     changed: bool,
+    /// The state was taken over, not only keys.
+    state: bool,
     /// One of the revocations in it is for this device.
     removed: bool,
 }
 
 impl Core {
-    /// Takes the states, keys and read marks of a sync message from another own device; the caller
+    /// Takes the states, keys and read marks of a sync message from the own device `from`; the caller
     /// checked who it is. Says what changed.
-    pub(crate) fn take_group_part(&mut self, part: &GroupPart, now_ms: i64) -> Result<Vec<Event>> {
+    pub(crate) fn take_group_part(
+        &mut self,
+        part: &GroupPart,
+        from: &PublicKey,
+        now_ms: i64,
+    ) -> Result<Vec<Event>> {
         let mut changed = BTreeSet::new();
         for s in part.states.iter().take(MAX_GROUPS) {
             match self.take_group_state(s, now_ms) {
                 Ok(b) if b.removed => return Ok(vec![Event::DeviceRemoved]),
                 Ok(b) if b.changed => {
+                    let uid = s.uid()?;
+                    if b.state && self.gave_our_key(&uid, s)? {
+                        self.note_shared(&uid, from)?;
+                    }
                     changed.insert(s.group_uid_hex.to_ascii_lowercase());
                 }
                 Ok(_) => {}
@@ -89,7 +100,14 @@ impl Core {
         for epoch in &fresh {
             self.retry_waiting(&uid, *epoch, true, now_ms)?;
         }
-        Ok(Brought { changed: new.is_some() || !fresh.is_empty(), removed })
+        Ok(Brought { changed: new.is_some() || !fresh.is_empty(), state: new.is_some(), removed })
+    }
+
+    /// Whether `s` has the key of its epoch, and it is the one held here.
+    fn gave_our_key(&self, uid: &[u8; 32], s: &GroupState) -> Result<bool> {
+        let given = s.epoch_keys().into_iter().find(|(e, _)| *e == s.epoch);
+        let held = self.group_key(uid, s.epoch)?;
+        Ok(given.zip(held).is_some_and(|((_, k), held)| same_secret(&k, &held)))
     }
 
     /// The state in `s`, if it can be used here: well formed, with this account in it, and with the
@@ -263,7 +281,7 @@ mod tests {
 
     fn take(c: &mut Core, s: GroupState) -> Vec<Event> {
         let part = GroupPart { states: vec![s], ..GroupPart::marker() };
-        c.take_group_part(&part, T0 + 10).expect("take")
+        c.take_group_part(&part, &[9; 32], T0 + 10).expect("take")
     }
 
     fn count(c: &Core, table: &str) -> i64 {
@@ -362,6 +380,28 @@ mod tests {
         assert_eq!(mark(&c, UID, T0), 1);
     }
 
+    /// A state counts as shared only with the key of its epoch, the one that is held here (§7.2.2).
+    #[test]
+    fn a_state_without_our_key_does_not_make_the_group_shared() {
+        for (given, shared) in [(Some(1), 1), (Some(8), 0), (None, 0)] {
+            let mut c = core();
+            c.store
+                .db
+                .execute(
+                    "INSERT INTO group_keys (uid, epoch, key) VALUES (?1, 2, ?2)",
+                    params![&UID[..], &[1u8; 32][..]],
+                )
+                .expect("key");
+            let mut s = state(&c, "Trip", 2, given.unwrap_or(1));
+            if given.is_none() {
+                s.keys.clear();
+            }
+            take(&mut c, s);
+            assert_eq!(title(&c), Some(("Trip".into(), 2)));
+            assert_eq!(count(&c, "group_shared"), shared, "{given:?}");
+        }
+    }
+
     /// A group with 1,200 keys arrives whole on another device: the newest 1,000 of them, and then
     /// nothing more is given.
     #[test]
@@ -381,13 +421,16 @@ mod tests {
             .expect("keys");
         let mut rounds = 0;
         loop {
-            let (list, more) = b.group_list(T0 + 20).expect("list");
+            let (list, more) = b.group_list(&a.cert().device_sign_pub, T0 + 20).expect("list");
             let given = a.answer_list(&list, more, 12 << 20, T0 + 20).expect("answer");
             if given.part.states.is_empty() {
                 assert!(!given.part.more);
                 break;
             }
-            assert_eq!(b.take_group_part(&given.part, T0 + 20).expect("take").len(), 1);
+            assert_eq!(
+                b.take_group_part(&given.part, &a.cert().device_sign_pub, T0 + 20).expect("take").len(),
+                1
+            );
             rounds += 1;
             assert!(rounds < 10);
         }
