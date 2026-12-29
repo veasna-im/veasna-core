@@ -25,6 +25,7 @@ pub mod nearby;
 pub mod net;
 mod own;
 mod own_name;
+mod pages;
 mod people;
 mod pins;
 mod wallpaper;
@@ -40,6 +41,8 @@ pub mod relay_admin;
 pub mod relays;
 mod removal;
 mod renewal;
+mod search;
+mod send_file;
 pub mod status;
 pub mod sticker_maker;
 pub mod stickers;
@@ -53,8 +56,11 @@ pub use before_contact::Late;
 pub use endorse::{EndorseState, Received};
 pub use error::{Error, Result};
 pub use own::OwnDevice;
+pub use pages::MessagePage;
 pub use people::{AvatarChange, Person, Reputation};
 pub use removal::Removal;
+pub use search::SearchHit;
+pub use send_file::send_file_from;
 pub use store::Store;
 
 use rusqlite::{OptionalExtension, params};
@@ -193,15 +199,6 @@ pub struct VoiceInfo {
     pub duration_ms: u64,
     /// 100 loudness samples of 0..=31.
     pub waveform: Vec<u8>,
-}
-
-/// A message found by [`Core::search`], with the chat it is in.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SearchHit {
-    pub root_hex: String,
-    /// The contact's name.
-    pub name: String,
-    pub message: Message,
 }
 
 /// A file attached to a message.
@@ -1493,16 +1490,22 @@ impl Core {
 
     /// The local id of the message a reply answers: the wire names it by `random_id` in the same
     /// chat (PROTOCOL §4.5). Earlier Lite builds put their own local id there, so an
-    /// own reply that matches no `random_id` still finds that message. None when it isn't here.
+    /// own reply that matches no `random_id` still finds that message. None when it isn't here. It
+    /// looks under each sender, because that is how the messages are indexed: a search through the
+    /// whole chat for every answer would take seconds in a long one.
     fn reply_local_id(&self, conv: &[u8], rid: i64, outgoing: bool) -> Option<i64> {
         let db = &self.store.db;
         let by_rid = db
-            .query_row(
-                "SELECT id FROM messages WHERE conv = ?1 AND random_id = ?2 ORDER BY id LIMIT 1",
-                params![conv, rid],
-                |r| r.get(0),
+            .prepare_cached(
+                "WITH RECURSIVE senders(root) AS (
+                     SELECT min(sender_root) FROM messages
+                     UNION ALL
+                     SELECT (SELECT min(m.sender_root) FROM messages m WHERE m.sender_root > senders.root)
+                     FROM senders WHERE senders.root IS NOT NULL)
+                 SELECT min(m.id) FROM senders CROSS JOIN messages m
+                     ON m.sender_root = senders.root AND m.conv = ?1 AND m.random_id = ?2",
             )
-            .optional()
+            .and_then(|mut st| st.query_row(params![conv, rid], |r| r.get::<_, Option<i64>>(0)))
             .ok()
             .flatten();
         if by_rid.is_some() || !outgoing {
@@ -1589,35 +1592,6 @@ impl Core {
         Ok(out)
     }
 
-    /// Messages whose text or file name contains `query` (letters a–z in any case), newest first,
-    /// across every chat with a contact. Deleted messages are left out.
-    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
-        let q = query.trim().to_lowercase();
-        if q.chars().count() < 2 {
-            return Ok(Vec::new());
-        }
-        let cols =
-            Self::MSG_COLS.split(',').map(|c| format!("m.{}", c.trim())).collect::<Vec<_>>().join(", ");
-        let mut st = self.store.db.prepare(&format!(
-            "SELECT {cols}, c.root, c.name FROM messages m JOIN contacts c ON c.conv = m.conv
-             WHERE m.deleted = 0 AND (instr(lower(m.text), ?1) > 0
-                OR instr(lower(coalesce(json_extract(m.body, '$.blob.file_name'), '')), ?1) > 0)
-             ORDER BY m.hlc_ms DESC, m.id DESC LIMIT ?2"
-        ))?;
-        let n = Self::MSG_COLS.split(',').count();
-        let rows: Vec<(Message, Vec<u8>, String)> = st
-            .query_map(params![q, limit as i64], |r| {
-                Ok((self.row_to_message(r)?, r.get::<_, Vec<u8>>(n)?, r.get::<_, String>(n + 1)?))
-            })?
-            .filter_map(|r| r.ok())
-            .collect();
-        rows.into_iter()
-            .map(|(m, root, name)| {
-                Ok(SearchHit { root_hex: hex::encode(key32(&root)?), name, message: self.with_reactions(m)? })
-            })
-            .collect()
-    }
-
     // -----------------------------------------------------------------------------------------
     // Files (PROTOCOL §5)
 
@@ -1662,13 +1636,22 @@ impl Core {
         now_ms: i64,
     ) -> Result<Message> {
         self.require_approved(to)?;
+        let mut stored = Vec::new();
         let sealed = files::seal_file(
             &mut std::io::Cursor::new(plain),
             plain.len() as u64,
-            |sha, data| self.put_blob(sha, data, now_ms),
+            |sha, data| {
+                self.put_blob(sha, data, now_ms)?;
+                stored.push(sha.to_string());
+                Ok(())
+            },
             |_, _| {},
-        )?;
-        self.send_sealed(to, sealed, meta, voice, now_ms)
+        );
+        let made = sealed.and_then(|sealed| self.send_sealed(to, sealed, meta, voice, now_ms));
+        if made.is_err() {
+            self.clean_up_unsent(&stored);
+        }
+        made
     }
 
     /// Keeps a blob of a file this device is sending ([`files::seal_file`] hands them over one by

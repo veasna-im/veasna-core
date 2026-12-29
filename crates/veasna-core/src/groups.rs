@@ -1315,14 +1315,8 @@ impl Core {
         }))
     }
 
-    /// Marks a group read on this device. Groups send no read notes (§4.8.3).
-    pub(crate) fn mark_group_read(&mut self, uid: &[u8; 32]) -> Result<bool> {
-        let newest: Option<i64> = self.store.db.query_row(
-            "SELECT max(hlc_ms) FROM messages WHERE conv = ?1 AND outgoing = 0",
-            params![&uid[..]],
-            |r| r.get(0),
-        )?;
-        let Some(newest) = newest else { return Ok(false) };
+    /// Marks a group read on this device up to a time. Groups send no read notes (§4.8.3).
+    pub(crate) fn mark_group_read(&mut self, uid: &[u8; 32], newest: i64) -> Result<bool> {
         Ok(self.store.db.execute(
             "UPDATE groups SET my_read_ms = ?2 WHERE uid = ?1 AND my_read_ms < ?2",
             params![&uid[..], newest],

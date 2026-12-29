@@ -4,6 +4,7 @@
 //! holds at most one 32 MiB part in memory, and neither needs the engine lock for the encryption,
 //! so a big file never holds up messages. The engine only stores each sealed part
 //! ([`crate::Core::store_own_blob`]) and then sends the message ([`crate::Core::send_sealed_file`]).
+//! [`crate::send_file_from`] does all of it, and cleans up when the file isn't sent.
 
 use crate::{Error, Result};
 use std::io::{Read, Write};

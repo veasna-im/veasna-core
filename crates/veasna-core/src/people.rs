@@ -87,19 +87,55 @@ impl Core {
 
     /// Marks a chat read up to its newest incoming message and tells the contact (and our other
     /// devices) with a `read_up_to_ms` note. Call it only while the chat is on screen and the
-    /// window is visible. Returns false when there was nothing new to mark.
+    /// window is visible. Returns false when there was nothing new to mark. This includes messages the
+    /// app may not have shown yet: an app that shows a chat uses [`Core::mark_read_to`].
     pub fn mark_read(&mut self, with: &PublicKey, now_ms: i64) -> Result<bool> {
-        if self.knows_group(with)? {
-            return self.mark_group_read(with);
-        }
-        self.require_approved(with)?;
-        let conv = dm_conv_uid(&self.root(), with);
+        let conv = self.conv_of(with)?;
         let newest: Option<i64> = self.store.db.query_row(
             "SELECT max(hlc_ms) FROM messages WHERE conv = ?1 AND outgoing = 0",
             params![&conv[..]],
             |r| r.get(0),
         )?;
+        self.mark_read_until(with, newest, now_ms)
+    }
+
+    /// Marks a chat read up to the message with the local id `message_id`, the newest one the person
+    /// has seen, and tells it as [`Core::mark_read`] does. Nothing after it is marked: a mark is only a
+    /// time (§4.5), so when a later message has the very same time, both wait for the next mark.
+    /// Returns false when there was nothing new to mark, also when the message isn't in this chat.
+    pub fn mark_read_to(&mut self, with: &PublicKey, message_id: i64, now_ms: i64) -> Result<bool> {
+        let conv = self.conv_of(with)?;
+        let seen: Option<i64> = self
+            .store
+            .db
+            .query_row(
+                "SELECT hlc_ms FROM messages WHERE id = ?1 AND conv = ?2",
+                params![message_id, &conv[..]],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(seen) = seen else { return Ok(false) };
+        let newest: Option<i64> = self.store.db.query_row(
+            "SELECT max(hlc_ms) FROM messages
+             WHERE conv = ?1 AND outgoing = 0 AND (hlc_ms, id) <= (?2, ?3)
+               AND hlc_ms < coalesce((SELECT min(hlc_ms) FROM messages
+                   WHERE conv = ?1 AND outgoing = 0 AND deleted = 0 AND (hlc_ms, id) > (?2, ?3)), ?4)",
+            params![&conv[..], seen, message_id, i64::MAX],
+            |r| r.get(0),
+        )?;
+        self.mark_read_until(with, newest, now_ms)
+    }
+
+    /// Sets the mark to the time of an incoming message, unless it is there or further already.
+    fn mark_read_until(&mut self, with: &PublicKey, newest: Option<i64>, now_ms: i64) -> Result<bool> {
+        let group = self.knows_group(with)?;
+        if !group {
+            self.require_approved(with)?;
+        }
         let Some(newest) = newest else { return Ok(false) };
+        if group {
+            return self.mark_group_read(with, newest);
+        }
         let n = self.store.db.execute(
             "UPDATE contacts SET my_read_ms = ?2 WHERE root = ?1 AND my_read_ms < ?2",
             params![&with[..], newest],
@@ -613,5 +649,35 @@ mod tests {
         assert!(c.keep_stamp_from(stamp, Some(&alice), &[relay], t).expect("keep"));
         assert!(!c.keep_stamp_from(stamp, Some(&alice), &[relay], t).expect("again"));
         assert!(c.keep_stamp_from(stamp, None, &[relay], i64::MAX).is_err(), "expired");
+    }
+
+    #[test]
+    fn two_messages_of_the_same_moment_are_marked_together() {
+        const T0: i64 = 1_767_225_600_000;
+        const TRIP: PublicKey = [3; 32];
+        let mut c = core();
+        let run = |c: &Core, sql: &str| c.store.db.execute(sql, params![&TRIP[..], T0]).expect("sql");
+        run(
+            &c,
+            "INSERT INTO groups (uid, title, epoch, members, created_ms, updated_ms)
+             VALUES (?1, 'Trip', 1, '[]', ?2, ?2)",
+        );
+        // Two devices can write in the same millisecond: 2 and 3.
+        for (id, at) in [(1, 10), (2, 20), (3, 20)] {
+            run(
+                &c,
+                &format!(
+                    "INSERT INTO messages (id, conv, sender_root, random_id, env_id, outgoing, hlc_ms, text, body)
+                     VALUES ({id}, ?1, ?1, {id}, 'env-{id}', 0, ?2 + {at}, 'm', '{{}}')"
+                ),
+            );
+        }
+        let mark = |c: &Core| -> i64 {
+            c.store.db.query_row("SELECT my_read_ms FROM groups", [], |r| r.get(0)).expect("mark")
+        };
+        assert!(c.mark_read_to(&TRIP, 2, T0 + 30).expect("mark"));
+        assert_eq!(mark(&c), T0 + 10, "3 wasn't seen, so the mark stays before its time");
+        assert!(c.mark_read_to(&TRIP, 3, T0 + 31).expect("mark"));
+        assert_eq!(mark(&c), T0 + 20);
     }
 }

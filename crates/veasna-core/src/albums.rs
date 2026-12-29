@@ -17,6 +17,17 @@ fn is_media(m: &Message) -> bool {
             .is_some_and(|f| f.mime_type.starts_with("image/") || f.mime_type.starts_with("video/"))
 }
 
+/// Whether `next`, the message right after `prev`, goes on with the same row of photos and videos.
+/// Every ten of a row are an album.
+pub(crate) fn joins(prev: &Message, next: &Message) -> bool {
+    is_media(prev)
+        && is_media(next)
+        && next.sender_hex == prev.sender_hex
+        && next.hlc_ms - prev.hlc_ms <= ALBUM_GAP_MS
+        && next.text.trim().is_empty()
+        && next.reply_to_id.is_none()
+}
+
 /// Sets `album_id` (the `id` of the album's first item) on every item of an album, 0 elsewhere.
 /// `msgs` is in chat order, oldest first.
 pub fn mark_albums(msgs: &mut [Message]) {
@@ -30,16 +41,7 @@ pub fn mark_albums(msgs: &mut [Message]) {
             continue;
         }
         let mut end = i + 1;
-        while end < msgs.len() && end - i < ALBUM_MAX {
-            let (prev, next) = (&msgs[end - 1], &msgs[end]);
-            let joins = is_media(next)
-                && next.sender_hex == prev.sender_hex
-                && next.hlc_ms - prev.hlc_ms <= ALBUM_GAP_MS
-                && next.text.trim().is_empty()
-                && next.reply_to_id.is_none();
-            if !joins {
-                break;
-            }
+        while end < msgs.len() && end - i < ALBUM_MAX && joins(&msgs[end - 1], &msgs[end]) {
             end += 1;
         }
         if end - i >= 2 {

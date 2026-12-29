@@ -7,6 +7,8 @@
 
 mod drop;
 mod nearby;
+mod pages;
+mod pins;
 mod relay_admin;
 mod settings;
 mod views;
@@ -145,6 +147,9 @@ const MAX_VOICE: u64 = 64 * 1024 * 1024;
 pub trait ByteSource: Send + Sync {
     /// Up to `max` more bytes of the file; empty at its end or when it can't be read.
     fn read(&self, max: u32) -> Vec<u8>;
+    /// The person doesn't want to send it any more. Asked once, after the last byte and just before the
+    /// message is made. Must answer at once, without calling the engine.
+    fn stopped(&self) -> bool;
 }
 
 /// Where the app writes a file the engine opens, a piece at a time ([`Messenger::save_file_stream`]).
@@ -748,7 +753,7 @@ impl Messenger {
         Ok(())
     }
 
-    /// Messages with these words, in every chat, newest first.
+    /// Messages with these words, in every chat and group, newest first.
     pub async fn search(&self, query: String) -> Res<Vec<SearchHitView>> {
         let node = self.node().await?;
         let hits = node.core().search(&query, 50).map_err(plain)?;
@@ -1153,6 +1158,8 @@ impl Messenger {
 
     /// Sends a file of any size that the app reads a piece at a time (`size` bytes in all): it is
     /// sealed and stored one 32 MiB part at a time, so the phone never holds the whole file (§5.3).
+    /// A `source` that ends early or says it was stopped is never sent, and what was stored goes
+    /// again.
     pub async fn send_file_stream(
         &self,
         root_hex: String,
@@ -1168,12 +1175,17 @@ impl Messenger {
             return Err(fail("You can send files once they have accepted you."));
         }
         let n2 = node.clone();
-        let sealed = tokio::task::spawn_blocking(move || {
-            veasna_core::files::seal_file(
+        // The message is made in there too: it also is when the app no longer waits for the answer.
+        let m = tokio::task::spawn_blocking(move || {
+            let picked = source.clone();
+            veasna_core::send_file_from(
+                || n2.core(),
                 &mut SourceReader(source),
                 size,
-                |sha, data| n2.core().store_own_blob(sha, data, now()),
+                now(),
                 |_, _| {},
+                || picked.stopped(),
+                |core, sealed| core.send_sealed_file(&root, sealed, &file_name, &mime, now()),
             )
         })
         .await
@@ -1182,9 +1194,9 @@ impl Messenger {
             veasna_core::Error::Invalid(w) if w.contains("read") => {
                 fail("That file can't be read to the end.")
             }
+            veasna_core::Error::Invalid(w) if w.contains("stopped") => fail("The file wasn't sent."),
             e => plain(e),
         })?;
-        let m = node.core().send_sealed_file(&root, sealed, &file_name, &mime, now()).map_err(plain)?;
         node.kick();
         Ok(m.into())
     }
@@ -1216,7 +1228,18 @@ impl Messenger {
         Ok(b.to_vec())
     }
 
-    /// Marks a chat read while it is on screen: the contact's app shows ✓✓ (PROTOCOL §4.5).
+    /// Marks a chat read up to the newest message the person has seen, and nothing after it: the
+    /// contact's app shows ✓✓ (PROTOCOL §4.5). For contacts and groups.
+    pub async fn mark_read_to(&self, root_hex: String, message_id: i64) -> Res<()> {
+        let node = self.node().await?;
+        if node.core().mark_read_to(&root_of(&root_hex)?, message_id, now()).map_err(plain)? {
+            node.kick();
+        }
+        Ok(())
+    }
+
+    /// Marks a whole chat read, also what the app hasn't shown yet. An app that shows a chat uses
+    /// [`Messenger::mark_read_to`].
     pub async fn mark_read(&self, root_hex: String) -> Res<()> {
         let node = self.node().await?;
         if node.core().mark_read(&root_of(&root_hex)?, now()).map_err(plain)? {
