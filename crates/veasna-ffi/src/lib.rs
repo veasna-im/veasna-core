@@ -8,6 +8,7 @@
 mod drop;
 mod nearby;
 mod pages;
+mod pins;
 mod relay_admin;
 mod settings;
 mod views;
