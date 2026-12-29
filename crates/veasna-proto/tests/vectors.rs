@@ -1229,6 +1229,20 @@ fn group_reads() {
 }
 
 #[test]
+fn group_approvals() {
+    use veasna_proto::body::Body;
+    use veasna_proto::group_approval::GroupApproval;
+    let v = v();
+    let (a, _, ac, _) = certs(&v);
+    let device = DeviceKeys::from_secrets(&[4; 32], &[5; 32]).sign_public();
+    let json = v["group_approvals"]["body_json"].as_str().expect("body");
+    let list = Body::parse(json).group_approvals.expect("approvals");
+    assert_eq!(list, [GroupApproval::sign(&a.dev, &ac.user_root_pub, &device, T0, false)]);
+    assert_eq!(list[0].check(&ac.user_root_pub).expect("good"), (device, a.dev.sign_public()));
+    assert_eq!(Body::note(|b| b.group_approvals = Some(list)).to_json(), json);
+}
+
+#[test]
 fn own_pins() {
     use std::collections::BTreeMap;
     use veasna_proto::body::Body;

@@ -7,6 +7,8 @@ use veasna_core::net::Node;
 use veasna_core::{Core, Event, Store};
 use veasna_proto::envelope::Envelope;
 use veasna_proto::frames::{self, Frame, Message};
+use veasna_proto::identity::{DeviceCert, DeviceKeys};
+use veasna_proto::link::LinkRequest;
 
 pub const T0: i64 = 1_767_225_600_000;
 pub const MINUTE: i64 = 60_000;
@@ -20,8 +22,21 @@ pub fn new(name: &str, at: i64) -> Core {
     Core::create(store(), name, at).expect("account")
 }
 
+/// Another device of the account, set up from the 24 words.
 pub fn linked(to: &Core, at: i64) -> Core {
     Core::restore(store(), &to.phrase(), to.name(), at).expect("linked")
+}
+
+/// Another device of the account in `store`, linked with an approval on `old` (§8).
+pub fn link_in(store: Store, old: &mut Core, at: i64) -> Core {
+    let dev = DeviceKeys::generate();
+    let req = LinkRequest::new(&dev.sign_public(), &dev.enc_public(), "Laptop", "test");
+    let grant = old.grant_link(&req, at).expect("grant");
+    Core::from_link(store, &grant, dev, at).expect("linked")
+}
+
+pub fn key(of: &Core) -> [u8; 32] {
+    of.cert().device_sign_pub
 }
 
 /// Takes what `from` queued for `to`'s device, and what waits in the own relay mailbox.
@@ -155,6 +170,8 @@ pub struct Moved {
     pub states: usize,
     pub envelopes: usize,
     pub wanted: usize,
+    /// Every message as it went over the connection, with the key of the device that sent it.
+    pub said: Vec<([u8; 32], String)>,
 }
 
 impl Moved {
@@ -173,6 +190,12 @@ pub fn wire(m: &Message) -> Message {
     }
 }
 
+fn say(m: &Message, from: &DeviceCert, moved: &mut Moved) -> Message {
+    let json = serde_json::to_string(m).expect("json");
+    moved.said.push((from.device_sign_pub, json));
+    wire(m)
+}
+
 fn no_group_events(envelopes: &[Envelope]) {
     assert!(envelopes.iter().all(|e| e.kind != "group_event"), "a group event was handed over");
 }
@@ -185,10 +208,12 @@ pub fn sync_round(dialer: &mut Core, server: &mut Core, now: i64, moved: &mut Mo
     let mut round = opening.round;
     moved.rounds += 1;
     moved.listed += usize::from(opening.groups.as_ref().is_some_and(|g| g.list.is_some()));
-    let offer = wire(&Message::SyncOffer { chats: opening.chats, since_ms: 0, groups: opening.groups });
+    let offer = Message::SyncOffer { chats: opening.chats, since_ms: 0, groups: opening.groups };
+    let offer = say(&offer, &d_cert, moved);
     let Message::SyncOffer { chats, since_ms, groups } = offer else { panic!("offer") };
     let a = server.sync_respond(&chats, since_ms, groups.as_ref(), &d_cert, now).expect("respond");
-    let reply = wire(&Message::SyncReply { envelopes: a.envelopes, want: a.want, groups: a.groups });
+    let reply = Message::SyncReply { envelopes: a.envelopes, want: a.want, groups: a.groups };
+    let reply = say(&reply, &s_cert, moved);
     let Message::SyncReply { envelopes, want, groups } = reply else { panic!("reply") };
     no_group_events(&envelopes);
     moved.envelopes += envelopes.len();
@@ -198,7 +223,7 @@ pub fn sync_round(dialer: &mut Core, server: &mut Core, now: i64, moved: &mut Mo
     let rest = dialer.sync_rest(&mut round, &want, groups.as_ref(), &s_cert, now).expect("rest");
     let mut accepted = 0;
     if let Some((envelopes, groups)) = rest {
-        let rest = wire(&Message::SyncWanted { envelopes, groups });
+        let rest = say(&Message::SyncWanted { envelopes, groups }, &d_cert, moved);
         let Message::SyncWanted { envelopes, groups } = rest else { panic!("wanted") };
         no_group_events(&envelopes);
         moved.envelopes += envelopes.len();

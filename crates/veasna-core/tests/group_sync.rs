@@ -14,7 +14,7 @@ const DAY: i64 = 24 * HOUR;
 
 /// Links another device of the account, which gets the contacts from `old`.
 fn link(old: &mut Core, at: i64) -> Core {
-    let mut d = linked(old, at);
+    let mut d = link_in(store(), old, at);
     introduce(&mut d, old, at + 1);
     d
 }
@@ -102,7 +102,7 @@ fn messages_that_came_before_the_key_open_once() {
     let path = dir.path().join("laptop.db");
     let path = path.to_str().expect("path");
     let open = || Store::open(path, &[7; 32]).expect("store");
-    let mut laptop = Core::restore(open(), &phone.phrase(), "Alice", T1).expect("laptop");
+    let mut laptop = link_in(open(), &mut phone, T1);
     introduce(&mut laptop, &mut phone, T1 + 1);
     settle(&mut [&mut phone, &mut laptop, &mut bob], T1 + 10);
     // Bob knows the laptop as a contact's device and writes to it. It has no key yet.
@@ -219,7 +219,7 @@ fn restarts_and_repeated_syncs_change_nothing() {
     let path = dir.path().join("laptop.db");
     let path = path.to_str().expect("path");
     let open = || Store::open(path, &[7; 32]).expect("store");
-    let mut laptop = Core::restore(open(), &phone.phrase(), "Alice", T1).expect("laptop");
+    let mut laptop = link_in(open(), &mut phone, T1);
     introduce(&mut laptop, &mut phone, T1 + 1);
     settle(&mut [&mut phone, &mut laptop], T1 + MINUTE);
     let now = T1 + HOUR;
@@ -493,7 +493,7 @@ fn the_capability_note_goes_once_to_each_group_that_was_handed_over() {
     let path = dir.path().join("laptop.db");
     let path = path.to_str().expect("path");
     let open = || Store::open(path, &[7; 32]).expect("store");
-    let mut laptop = Core::restore(open(), &phone.phrase(), "Alice", T1 + HOUR).expect("laptop");
+    let mut laptop = link_in(open(), &mut phone, T1 + HOUR);
     introduce(&mut laptop, &mut phone, T1 + HOUR + 1);
     let now = T1 + 2 * HOUR;
     sync_all(&mut laptop, &mut phone, now);

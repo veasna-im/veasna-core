@@ -1,5 +1,6 @@
 //! Sends pins (PROTOCOL §7.4) and read marks of groups (§7.2.2) to the account's other devices:
-//! marked rows leave within about 3 s, and a pins snapshot is asked for at most once a day.
+//! marked rows leave within about 3 s, and a pins snapshot is asked for at most once a day. Also
+//! tells the app when devices wait for groups (§7.2.3).
 
 use super::{Node, now_ms};
 use std::sync::Arc;
@@ -37,6 +38,13 @@ impl Node {
                 Ok(true) => self.kick(),
                 // The marks stay and go with the next try.
                 Err(e) => tracing::debug!("read marks of groups: {e}"),
+            }
+            let asks = self.core().check_group_devices(now_ms());
+            match asks {
+                Ok(events) => events.into_iter().for_each(|ev| {
+                    let _ = self.events.send(ev);
+                }),
+                Err(e) => tracing::debug!("devices that wait for groups: {e}"),
             }
             let every = if self.in_background() { PINS_EVERY_BACKGROUND } else { PINS_EVERY };
             tokio::time::sleep(every).await;

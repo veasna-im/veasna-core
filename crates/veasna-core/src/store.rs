@@ -415,6 +415,25 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     ALTER TABLE groups ADD COLUMN read_at_ms INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE groups ADD COLUMN read_sent_ms INTEGER NOT NULL DEFAULT 0;
     "#,
+    // 30: which own devices may have groups (§7.2.3). Approvals by the device that gave them; without
+    // a signature: that device only said that our groups don't wait there. And per own device
+    // whether it waits, and when the app was told to ask about it.
+    r#"
+    CREATE TABLE group_ok (
+        device BLOB NOT NULL, by_device BLOB NOT NULL, at_ms INTEGER NOT NULL,
+        start INTEGER NOT NULL DEFAULT 0, sig BLOB, PRIMARY KEY (device, by_device)
+    );
+    CREATE TABLE group_ask (
+        device BLOB PRIMARY KEY, state INTEGER NOT NULL, since_ms INTEGER NOT NULL,
+        asked_ms INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TRIGGER group_change_ok AFTER INSERT ON group_ok WHEN NEW.sig IS NOT NULL BEGIN
+        UPDATE group_change SET n = n + 1 WHERE id = 1;
+    END;
+    CREATE TRIGGER group_change_ok_again AFTER UPDATE ON group_ok WHEN NEW.sig IS NOT NULL BEGIN
+        UPDATE group_change SET n = n + 1 WHERE id = 1;
+    END;
+    "#,
 ];
 
 /// An open store.

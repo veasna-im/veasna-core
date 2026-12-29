@@ -1,11 +1,12 @@
 //! Groups in the sync between own devices: the optional `groups` field of `sync_offer`,
 //! `sync_reply` and `sync_wanted`. PROTOCOL §7.2.1.
 //!
-//! The field's presence says "I can take groups". What else is in it goes only to a device that
-//! has sent the field itself.
+//! The field's presence says "I can take groups". What it says about groups goes only to a device that
+//! has sent the field itself and is approved for them (§7.2.3).
 
 use crate::group::{MAX_MEMBERS, MAX_TITLE, MemberDevices};
 use crate::group_admin::{State, Succession};
+use crate::group_approval::GroupApproval;
 use crate::identity::PublicKey;
 use crate::util::hex_n;
 use crate::{Error, Result};
@@ -53,6 +54,15 @@ pub struct GroupPart {
     /// With a list: more groups are held than it names. Else: more is held back for the next round.
     #[serde(default, skip_serializing_if = "is_false")]
     pub more: bool,
+    /// The other device isn't approved on this one: its groups wait for that (§7.2.3).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub wait: bool,
+    /// Beside a list or the answer to one: the approvals that count on this device (§7.2.3).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approvals: Vec<GroupApproval>,
+    /// What this device calls itself, for the list of devices on the other one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
 }
 
 impl GroupPart {

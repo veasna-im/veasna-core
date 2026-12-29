@@ -20,7 +20,10 @@ pub struct AppStatus {
 /// One change for the app. `kind`: `request`, `accepted`, `message`, `updated`, `file`, `read`,
 /// `profile`, `badges`, `refresh`, `devices`, `group`, `group_invite`, `group_read` (a group, in
 /// `contact_hex`, was read on another device: take back its notification when nothing in it is unread any more), `removed` (this device was removed: read `status`), `nearby` (Nearby changed: read `nearby_state`), or for a code this phone showed `paired` (with the
-/// new contact) or `pair_failed` (with `error`).
+/// new contact) or `pair_failed` (with `error`). About other devices of the account and groups
+/// (PROTOCOL §7.2.3): `groups_ask` (ask about the devices in `note`, ids separated by commas, in one
+/// question: `devices_waiting_for_groups`), `groups_answered` (the device in `contact_hex` no longer
+/// waits: take the question about it away) and `groups_wait` (read `groups_wait`).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct UiEvent {
     pub kind: String,
@@ -71,6 +74,11 @@ impl UiEvent {
             Event::Duplicate | Event::Ignored | Event::RelaysChanged | Event::RelayAdminInvited => {
                 return Vec::new();
             }
+            Event::GroupsAsk { devices_hex } => {
+                Self { note: devices_hex.join(","), ..Self::simple("groups_ask", "") }
+            }
+            Event::GroupsAnswered { device_hex } => Self::simple("groups_answered", &device_hex),
+            Event::GroupsWait { .. } => Self::simple("groups_wait", ""),
             Event::GroupsRead { groups_hex } => {
                 return groups_hex.iter().map(|g| Self::simple("group_read", g)).collect();
             }
@@ -461,6 +469,25 @@ pub struct DeviceView {
     pub kind: String,
     /// When this device last heard from it; 0 if never.
     pub last_seen_ms: i64,
+    /// It gets groups and their older messages from this device. When false, offer to approve it
+    /// (`approve_devices_for_groups`).
+    pub groups: bool,
+}
+
+/// Another device of the account whose groups wait for a tap on this one.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct WaitingDeviceView {
+    pub id: String,
+    /// What it calls itself; may be empty.
+    pub name: String,
+    /// As in [`DeviceView`].
+    pub kind: String,
+    pub since_ms: i64,
+    /// "Not now" was chosen here.
+    pub not_now: bool,
+    /// The event `groups_ask` has named it. When the app starts, bring the question back for these
+    /// without a "Not now"; the others get their own `groups_ask`.
+    pub asked: bool,
 }
 
 /// What removing a device did.

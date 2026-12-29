@@ -34,6 +34,8 @@ pub use names::{DirSettings, NameView};
 pub use own_name::check_own_name;
 pub use veasna_proto::body::resample_waveform;
 mod group_admin;
+mod group_approve;
+mod group_ask;
 mod group_give;
 mod group_reads;
 mod group_take;
@@ -54,6 +56,7 @@ pub mod stickers;
 mod store;
 mod voice;
 pub use group_admin::GroupInviteView;
+pub use group_ask::WaitingDevice;
 pub use groups::{Group, GroupMember};
 pub use pq::PqStatus;
 
@@ -271,6 +274,20 @@ pub enum Event {
     GroupsRead {
         groups_hex: Vec<String>,
     },
+    /// Other devices of this account wait for groups until the person approves them here (§7.2.3):
+    /// ask about these, in one question. Each one is named once.
+    GroupsAsk {
+        devices_hex: Vec<String>,
+    },
+    /// A device no longer waits: it was approved on another device, or removed. Take the question
+    /// about it away.
+    GroupsAnswered {
+        device_hex: String,
+    },
+    /// This device's own groups wait for a tap on another device of the account, or no longer do.
+    GroupsWait {
+        waits: bool,
+    },
     /// A name or picture changed (a contact's, or ours from another device).
     ProfileChanged {
         root_hex: String,
@@ -371,6 +388,7 @@ impl Core {
         let seed = phrase_to_seed(phrase)?;
         let core = Self::init(store, RootKey::from_seed(&seed), name, now_ms)?;
         core.store.set_meta("linked_at", &now_ms.to_be_bytes())?;
+        core.start_group_list(None)?;
         Ok(core)
     }
 
@@ -407,11 +425,14 @@ impl Core {
         core.store.set_meta("linked_at", &now_ms.to_be_bytes())?;
         // Before anything comes from another device (§8).
         core.keep_granted_removals(&grant.revocations(&core.root()))?;
+        core.ask_after_link()?;
+        core.start_group_list(grant.by())?;
         Ok(core)
     }
 
     /// Approves a link request (§8): signs a certificate for the new device and gives it the
-    /// account. Call only after the user compared the 4 emoji and said yes.
+    /// account. The new device may have groups from now on (§7.2.3). Call only after the user
+    /// compared the 4 emoji and said yes.
     pub fn grant_link(
         &mut self,
         req: &veasna_proto::link::LinkRequest,
@@ -419,7 +440,9 @@ impl Core {
     ) -> Result<veasna_proto::link::LinkGrant> {
         let (mut grant, cert) = veasna_proto::link::LinkGrant::issue(&self.root, req, &self.name, now_ms)?;
         grant.add_revocations(&self.own_notices()?);
-        self.store_cert(&cert)?;
+        grant.by_hex = hex::encode(self.cert().device_sign_pub);
+        self.approve_link(&cert, now_ms)?;
+        self.note_device_name(&cert, &req.device_name)?;
         Ok(grant)
     }
 
@@ -433,6 +456,7 @@ impl Core {
         store.set_meta("enc_secret", dev.enc_secret().as_ref())?;
         store.set_meta("cert", &cert.to_bytes())?;
         store.set_meta("name", name.as_bytes())?;
+        store.set_meta(group_approve::META_SINCE, &0i64.to_be_bytes())?;
         tx.commit()?;
         let pq_sign = veasna_proto::mldsa::MlDsaKey::device(&dev);
         let core = Self { store, root, dev, cert, name: name.into(), pq_sign, late: Vec::new() };
@@ -454,6 +478,7 @@ impl Core {
         let pq_sign = veasna_proto::mldsa::MlDsaKey::device(&dev);
         let core = Self { store, root, dev, cert, name, pq_sign, late: Vec::new() };
         core.pin_own_pq_root()?;
+        core.first_group_list()?;
         Ok(core)
     }
 

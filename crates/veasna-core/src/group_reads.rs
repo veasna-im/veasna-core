@@ -6,7 +6,7 @@ use crate::{Core, Error, Event, Result};
 use rusqlite::params;
 use veasna_proto::body::Body;
 use veasna_proto::group_sync::{GroupRead, MAX_READS};
-use veasna_proto::identity::DeviceCert;
+use veasna_proto::identity::{DeviceCert, PublicKey};
 
 /// Messages and marks dated further ahead than this don't count (§12).
 pub(crate) const MAX_AHEAD_MS: i64 = 10 * 60_000;
@@ -81,15 +81,23 @@ impl Core {
         Ok(if groups_hex.is_empty() { Event::Ignored } else { Event::GroupsRead { groups_hex } })
     }
 
-    /// A `group_reads` note from another own device.
-    pub(crate) fn take_group_reads(&self, reads: &[GroupRead], now_ms: i64) -> Result<Event> {
+    /// A `group_reads` note from another own device, if this one takes groups from it (§7.2.3).
+    pub(crate) fn take_group_reads(
+        &self,
+        reads: &[GroupRead],
+        from: &PublicKey,
+        now_ms: i64,
+    ) -> Result<Event> {
+        if !self.takes_groups_from(from)? {
+            return Ok(Event::Ignored);
+        }
         let marks = reads.iter().take(MAX_READS).filter_map(|r| Some((r.uid().ok()?, r.read_ms)));
         self.take_group_marks(marks, now_ms)
     }
 
-    /// Tells our other devices what was read here since the last note, at most every 10 s. The
-    /// marks count as sent in the same step that queues the note, so a restart neither loses nor
-    /// repeats it. Returns whether a note was queued; it sends nothing when nothing was read.
+    /// Tells our other devices that may have groups (§7.2.3) what was read here since the last note,
+    /// at most every 10 s. The marks count as sent in the same step that queues the note, so a restart
+    /// neither loses nor repeats it. Returns whether a note was queued; it sends nothing when nothing was read.
     pub fn send_group_reads(&mut self, now_ms: i64) -> Result<bool> {
         let last = self.store_meta_i64(META_SENT)?;
         if last != 0 && now_ms >= last && now_ms - last < EVERY_MS {
@@ -99,9 +107,11 @@ impl Core {
         if marks.is_empty() || self.removed()? {
             return Ok(false);
         }
-        let devices = self.own_others(now_ms)?;
+        let on = self.group_devices()?;
+        let mut devices = self.own_others(now_ms)?;
+        devices.retain(|c| on.contains(&c.device_sign_pub));
         if devices.is_empty() {
-            // Nobody to tell. A device linked later gets the marks with the groups (§7.2.1).
+            // Nobody to tell. A device approved later gets the marks with the groups (§7.2.1).
             self.marks_sent(&marks)?;
             return Ok(false);
         }

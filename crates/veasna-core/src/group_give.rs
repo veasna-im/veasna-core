@@ -138,14 +138,38 @@ impl Core {
             }
             self.give_group(g, their, &mut room, &mut out, now_ms)?;
         }
+        (out.part.ask, out.want) = self.ask_list(list, &mine)?;
+        Ok(out)
+    }
+
+    /// What this device lacks of a list, for a device that gets no groups from here (§7.2.3): it says
+    /// nothing about groups, epochs or keys that the list doesn't name itself.
+    pub(crate) fn only_ask(&self, list: &[GroupList]) -> Result<Given> {
+        let (mut ask, want) = self.ask_list(list, &self.held_groups()?)?;
+        for a in &mut ask {
+            let Some(their) = list.iter().find(|l| l.group_uid_hex == a.group_uid_hex) else { continue };
+            let mut shared = a.newest_epochs();
+            shared.retain(|e| their.has_key(*e));
+            a.keys = ranges(&shared);
+            a.epoch = a.epoch.min(their.epoch);
+            a.left = false;
+        }
+        Ok(Given { part: GroupPart { ask, ..GroupPart::marker() }, want, ..Given::default() })
+    }
+
+    /// The states and keys, and the messages, that a list names and this device lacks.
+    fn ask_list(&self, list: &[GroupList], mine: &[HeldGroup]) -> Result<(Vec<GroupList>, Vec<String>)> {
         let mine: HashMap<[u8; 32], &HeldGroup> = mine.iter().map(|g| (g.uid, g)).collect();
+        let theirs: HashMap<[u8; 32], &GroupList> =
+            list.iter().take(MAX_GROUPS).filter_map(|l| Some((l.uid().ok()?, l))).collect();
+        let (mut ask, mut want) = (Vec::new(), Vec::new());
         for (uid, their) in theirs.iter().filter(|(_, t)| !t.left) {
             let held = mine.get(uid).copied();
-            out.part.ask.extend(self.ask_for(their, held)?);
-            let room = MAX_IDS_ALL.saturating_sub(out.want.len());
-            out.want.extend(self.want_of(uid, their, held, room)?);
+            ask.extend(self.ask_for(their, held)?);
+            let room = MAX_IDS_ALL.saturating_sub(want.len());
+            want.extend(self.want_of(uid, their, held, room)?);
         }
-        Ok(out)
+        Ok((ask, want))
     }
 
     /// Adds what the other device lacks of one group.
@@ -331,6 +355,17 @@ impl Core {
             *room -= start - left;
         }
         Ok(cut)
+    }
+
+    /// How far a group was read here, for a device that gets its state.
+    pub(crate) fn read_to_give(&self, uid: &[u8; 32], now_ms: i64) -> Result<Option<GroupRead>> {
+        let held: Option<i64> = self
+            .store
+            .db
+            .query_row("SELECT my_read_ms FROM groups WHERE uid = ?1", params![&uid[..]], |r| r.get(0))
+            .optional()?;
+        let read_ms = self.mark_to_tell(uid, held.unwrap_or(0), now_ms)?;
+        Ok((read_ms > 0).then(|| GroupRead { group_uid_hex: hex::encode(uid), read_ms }))
     }
 
     /// Asks for a group this device lacks, holds at an older epoch, or lacks keys of.

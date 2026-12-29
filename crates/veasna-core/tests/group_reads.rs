@@ -24,9 +24,9 @@ struct Own {
 
 fn own() -> Own {
     let Trip { mut phone, mut bob, mut chan, uid } = trip();
-    let mut laptop = linked(&phone, T1);
+    let mut laptop = link_in(store(), &mut phone, T1);
     introduce(&mut laptop, &mut phone, T1 + 1);
-    let mut tablet = linked(&phone, T1 + MINUTE);
+    let mut tablet = link_in(store(), &mut phone, T1 + MINUTE);
     introduce(&mut tablet, &mut phone, T1 + MINUTE + 1);
     settle(&mut [&mut phone, &mut laptop, &mut tablet, &mut bob, &mut chan], T1 + 2 * MINUTE);
     sync_all(&mut laptop, &mut phone, T1 + HOUR);
@@ -123,7 +123,7 @@ fn the_note_is_sealed_to_the_devices_only() {
     let mut other = linked(&o.phone, T2);
     assert!(other.receive(&note, T2 + 2 * SEC).is_err());
     // It isn't in what a sync hands on.
-    let mut late = linked(&o.phone, T2 + MINUTE);
+    let mut late = link_in(store(), &mut o.phone, T2 + MINUTE);
     introduce(&mut late, &mut o.phone, T2 + MINUTE + 1);
     let offer = late.sync_offer(0).expect("offer");
     let (give, _) = o.phone.sync_answer(&offer, 0, late.cert()).expect("answer");
@@ -188,7 +188,7 @@ fn a_restart_neither_loses_nor_repeats_a_mark() {
     let path = dir.path().join("fourth.db");
     let path = path.to_str().expect("path");
     let open = || Store::open(path, &[7; 32]).expect("store");
-    let mut d = Core::restore(open(), &o.phone.phrase(), "Alice", T1 + 5 * HOUR).expect("device");
+    let mut d = link_in(open(), &mut o.phone, T1 + 5 * HOUR);
     introduce(&mut d, &mut o.phone, T1 + 5 * HOUR + 1);
     sync_all(&mut d, &mut o.phone, T1 + 6 * HOUR);
     settle_groups(
@@ -313,7 +313,7 @@ fn a_note_from_elsewhere_or_from_a_removed_device_is_refused() {
     let mut o = own();
     write(&mut o, "one", T2);
     // Bob's own note, for his other device.
-    let mut bob2 = linked(&o.bob, T2);
+    let mut bob2 = link_in(store(), &mut o.bob, T2);
     introduce(&mut bob2, &mut o.bob, T2 + 1);
     settle(&mut [&mut o.bob, &mut bob2], T2 + 2);
     let now = T2 + HOUR;
@@ -417,7 +417,7 @@ fn a_message_dated_ahead_does_not_hide_the_ones_after_it() {
 fn a_note_names_200_groups_and_the_next_one_the_rest() {
     let (mut phone, mut bob) = (new("Alice", T0), new("Bob", T0));
     meet(&mut phone, &mut bob, T0 + 1);
-    let mut laptop = linked(&phone, T0 + HOUR);
+    let mut laptop = link_in(store(), &mut phone, T0 + HOUR);
     introduce(&mut laptop, &mut phone, T0 + HOUR + 1);
     settle(&mut [&mut phone, &mut laptop, &mut bob], T0 + 2 * HOUR);
     let now = T0 + 3 * HOUR;

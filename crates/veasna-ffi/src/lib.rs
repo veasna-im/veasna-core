@@ -117,6 +117,13 @@ fn root_of(hex_str: &str) -> Res<[u8; 32]> {
     Ok(r)
 }
 
+/// A device's `id` from `own_devices`.
+fn device_key(id: &str) -> Res<[u8; 32]> {
+    let mut device = [0u8; 32];
+    hex::decode_to_slice(id, &mut device).map_err(|_| fail("That device could not be found."))?;
+    Ok(device)
+}
+
 /// Group errors in plain words.
 fn group_error(e: veasna_core::Error) -> VeasnaError {
     match e {
@@ -816,14 +823,62 @@ impl Messenger {
         Ok(list
             .into_iter()
             .map(|d| DeviceView {
-                name: names.get(&d.device_hex).cloned().unwrap_or_default(),
+                name: names.get(&d.device_hex).cloned().unwrap_or(d.name),
                 id: d.device_hex,
                 this_device: d.this,
                 since_ms: d.issued_ms,
                 kind: d.kind,
                 last_seen_ms: d.seen_ms,
+                groups: d.groups,
             })
             .collect())
+    }
+
+    /// Devices of the account that get no groups from this one until the person approves them here
+    /// (PROTOCOL §7.2.3), the newest first. Ask when the event `groups_ask` comes, about all of them at
+    /// once.
+    pub async fn devices_waiting_for_groups(&self) -> Res<Vec<WaitingDeviceView>> {
+        let node = self.node().await?;
+        let names = Settings::load(&self.data).device_names;
+        let list = node.core().waiting_for_groups(now()).map_err(plain)?;
+        Ok(list
+            .into_iter()
+            .map(|d| WaitingDeviceView {
+                name: names.get(&d.device_hex).cloned().unwrap_or(d.name),
+                id: d.device_hex,
+                kind: d.kind,
+                since_ms: d.since_ms,
+                not_now: d.not_now,
+                asked: d.asked,
+            })
+            .collect())
+    }
+
+    /// Lets these devices (`id` from `own_devices`) have the account's groups and their older
+    /// messages. The other devices hear of it.
+    pub async fn approve_devices_for_groups(&self, ids: Vec<String>) -> Res<()> {
+        let node = self.node().await?;
+        let devices = ids.iter().map(|id| device_key(id)).collect::<Res<Vec<_>>>()?;
+        node.approve_for_groups(&devices).map_err(plain)?;
+        Ok(())
+    }
+
+    /// "Not now" for these devices: this device doesn't ask about them again. They can still be
+    /// approved later.
+    pub async fn devices_not_now(&self, ids: Vec<String>) -> Res<()> {
+        let node = self.node().await?;
+        for id in &ids {
+            node.core().groups_not_now(&device_key(id)?).map_err(plain)?;
+        }
+        Ok(())
+    }
+
+    /// This device's groups and their older messages wait for a tap on another device of the account.
+    /// New group messages come as always.
+    pub async fn groups_wait(&self) -> Res<bool> {
+        let node = self.node().await?;
+        let waits = node.core().groups_wait(now()).map_err(plain)?;
+        Ok(waits)
     }
 
     /// Removes another device of this account (`id` from `own_devices`): it signs itself out when
@@ -831,7 +886,7 @@ impl Messenger {
     /// holds the account's main secret, so the app says what this can't undo (SECURITY.md).
     pub async fn remove_device(&self, id: String) -> Res<RemovedDevice> {
         let node = self.node().await?;
-        let device = key32(&hex::decode(id).map_err(|_| fail("That device could not be found."))?)?;
+        let device = device_key(&id)?;
         let done = node.core().remove_own_device(&device, now()).map_err(plain)?;
         node.kick();
         Ok(RemovedDevice { groups_changed: done.groups_changed, groups_open: done.groups_open })

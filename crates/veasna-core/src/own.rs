@@ -32,6 +32,10 @@ pub struct OwnDevice {
     pub kind: String,
     /// When this device last heard from it; 0 if never.
     pub seen_ms: i64,
+    /// What it calls itself (§7.2.3); empty if not known.
+    pub name: String,
+    /// It gets groups from this device (§7.2.3); always true for this one.
+    pub groups: bool,
 }
 
 /// What this device remembers about another own device. Kept here only.
@@ -39,7 +43,13 @@ pub struct OwnDevice {
 struct Seen {
     app: String,
     ms: i64,
+    #[serde(default)]
+    name: String,
 }
+
+/// This device's own name, as the app gave it.
+const META_DEVICE_NAME: &str = "device_name";
+const MAX_DEVICE_NAME: usize = 64;
 
 /// "Last heard" is saved again only after this long, not for every message.
 const SEEN_STEP_MS: i64 = 10 * 60_000;
@@ -89,6 +99,7 @@ impl Core {
     /// This account's devices, this one first.
     pub fn own_devices(&self, now_ms: i64) -> Result<Vec<OwnDevice>> {
         let me = self.cert().device_sign_pub;
+        let on = self.group_devices()?;
         let mut out: Vec<OwnDevice> = self
             .devices_of(&self.root(), now_ms)?
             .into_iter()
@@ -100,6 +111,8 @@ impl Core {
                     issued_ms: c.issued_at_ms,
                     kind: kind_of(&seen.app).to_string(),
                     seen_ms: seen.ms,
+                    name: if c.device_sign_pub == me { self.device_name() } else { seen.name },
+                    groups: on.contains(&c.device_sign_pub),
                 }
             })
             .collect();
@@ -123,9 +136,38 @@ impl Core {
         if app == old.app && ms - old.ms < SEEN_STEP_MS {
             return Ok(());
         }
-        let new = Seen { app, ms: ms.max(old.ms) };
-        let json = serde_json::to_vec(&new).map_err(|_| Error::Invalid("device note"))?;
+        self.save_seen(device, &Seen { app, ms: ms.max(old.ms), name: old.name })
+    }
+
+    fn save_seen(&self, device: &PublicKey, seen: &Seen) -> Result<()> {
+        let json = serde_json::to_vec(seen).map_err(|_| Error::Invalid("device note"))?;
         self.store.set_meta(&format!("own_seen:{}", hex::encode(device)), &json)
+    }
+
+    /// Keeps what another own device calls itself, for the list of devices only.
+    pub(crate) fn note_device_name(&self, cert: &DeviceCert, name: &str) -> Result<()> {
+        let device = &cert.device_sign_pub;
+        let name: String = name.trim().chars().take(MAX_DEVICE_NAME).collect();
+        let old = self.seen(device);
+        if cert.user_root_pub != self.root() || name.is_empty() || name == old.name {
+            return Ok(());
+        }
+        self.save_seen(device, &Seen { name, ..old })
+    }
+
+    /// What this device calls itself towards the account's other devices.
+    /// [`crate::net::Node::start`] sets it.
+    pub fn set_device_name(&self, name: &str) -> Result<()> {
+        let name: String = name.trim().chars().take(MAX_DEVICE_NAME).collect();
+        if name != self.device_name() {
+            self.store.set_meta(META_DEVICE_NAME, name.as_bytes())?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn device_name(&self) -> String {
+        let raw = self.store.meta(META_DEVICE_NAME).ok().flatten();
+        raw.and_then(|n| String::from_utf8(n).ok()).unwrap_or_default()
     }
 
     /// Queues this device's certificate announcement: to the own relay mailbox when the last one
@@ -558,7 +600,10 @@ impl Core {
             return self.take_own_pins(pins, from, now_ms);
         }
         if let Some(reads) = &body.group_reads {
-            return self.take_group_reads(reads, now_ms);
+            return self.take_group_reads(reads, from, now_ms);
+        }
+        if let Some(list) = &body.group_approvals {
+            return self.take_approval_note(list, from, now_ms);
         }
         if (body.relay_admin_share.is_some() || body.relay_admin_done.is_some())
             && self.take_relay_admin_note(body, from, now_ms)?

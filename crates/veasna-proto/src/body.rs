@@ -351,6 +351,9 @@ pub struct Body {
     /// How far groups were read on another own device (§7.2.2). Own notes only, alone in a note.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub group_reads: Option<Vec<crate::group_sync::GroupRead>>,
+    /// Own devices that may get the groups from the others (§7.2.3). Own notes only, alone in a note.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub group_approvals: Option<Vec<crate::group_approval::GroupApproval>>,
     /// Revocations (§2.3, 160 bytes, hex) this device holds, for the account's other devices
     /// (§4.7.1). Own notes only. Each one proves itself.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]

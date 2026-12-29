@@ -61,7 +61,7 @@ impl Node {
                     write_msg(&mut send, &Message::Ack { accepted }).await?;
                     self.history_events(taken);
                 }
-                Message::FetchBlobs { blobs } => self.serve_blobs(&mut send, &blobs).await?,
+                Message::FetchBlobs { blobs } => self.serve_blobs(&mut send, &blobs, peer).await?,
                 _ => break,
             }
         }
@@ -70,13 +70,18 @@ impl Node {
         Ok(())
     }
 
-    async fn serve_blobs(&self, send: &mut SendStream, blobs: &[frames::BlobWant]) -> NetResult<()> {
+    async fn serve_blobs(
+        &self,
+        send: &mut SendStream,
+        blobs: &[frames::BlobWant],
+        peer: &DeviceCert,
+    ) -> NetResult<()> {
         for w in blobs.iter().take(frames::MAX_FETCH_BLOBS) {
             let sha = w.sha256_hex.to_ascii_lowercase();
             if self.is_transfer_cancelled(&sha) {
                 continue;
             }
-            let data = self.core().blob(&sha).ok().flatten();
+            let data = self.core().sync_blob(&sha, peer, now_ms()).map_err(refused)?;
             if let Some(data) = data {
                 self.write_blob_with_progress(send, &sha, &data).await?;
             }
@@ -111,6 +116,24 @@ impl Node {
             let _ = self.events.send(ev);
         }
         self.kick();
+    }
+
+    /// [`crate::Core::approve_for_groups`], and hands the groups over at once to those devices that can
+    /// be reached. The others get them with their next sync.
+    pub fn approve_for_groups(self: &Arc<Self>, devices: &[PublicKey]) -> crate::Result<bool> {
+        let new = self.core().approve_for_groups(devices, now_ms())?;
+        if new {
+            self.kick();
+            for device in devices.iter().copied() {
+                let node = self.clone();
+                self.run(async move {
+                    if let Err(e) = node.sync_history(&device).await {
+                        tracing::debug!("groups for {}: {e}", hex::encode(&device[..4]));
+                    }
+                });
+            }
+        }
+        Ok(new)
     }
 
     /// The dialing side of a history sync with another device of ours: rounds until nothing is

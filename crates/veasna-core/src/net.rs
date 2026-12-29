@@ -406,6 +406,10 @@ impl Node {
         });
         let list: Vec<_> = own_mailboxes.iter().map(|(_, _, m)| m.clone()).collect();
         node.core().set_own_mailboxes(&list, now_ms()).map_err(|e| NetError::Bind(e.to_string()))?;
+        let named = node.core().set_device_name(&node.device_name);
+        if let Err(e) = named {
+            tracing::debug!("this device's name: {e}");
+        }
         node.run(Self::accept_loop(node.clone()));
         node.run(Self::delivery_loop(node.clone()));
         for (url, id, _) in own_mailboxes {
