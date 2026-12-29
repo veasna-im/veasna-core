@@ -1037,6 +1037,7 @@ impl Node {
                     );
                 }
             }
+            events.extend(core.settle_late(VIA_DIRECT, &self.device_name, now));
             // The device is online: anything waiting for it can go now.
             let _ = core.wake(&remote);
         }
@@ -1080,6 +1081,10 @@ impl Node {
             }
             if let Err(e) = self.core().sync_contacts(now_ms()) {
                 tracing::debug!("contact snapshot: {e}");
+            }
+            let late = self.core().settle_late(VIA_MAILBOX, &self.device_name, now_ms());
+            for ev in late {
+                let _ = self.events.send(ev);
             }
             let _ = self.core().set_own_relays(&self.my_relays());
             if let Err(e) = self.core().announce_pq(now_ms()) {
@@ -2614,6 +2619,7 @@ impl Node {
             for (root, items) in reached {
                 let _ = core.report_delivered(&root, &items, VIA_MAILBOX, &self.device_name, now);
             }
+            events.extend(core.settle_late(VIA_MAILBOX, &self.device_name, now));
         }
         for ev in events {
             let _ = self.events.send(ev);

@@ -858,7 +858,8 @@ dropped. `reply_to_id` goes on the first part only. Receivers show each part as 
 (§4.1), which the author chose and every device of both people stores: `reply_to_id` as a number,
 the three `*_target_id` fields as the number written in decimal (`"-4611686018427387903"`), as Nokor
 IM sends them. A receiver looks the `random_id` up within the same conversation; for an edit or a
-delete, only among the sender's own messages. A target it doesn't have yet is ignored. Interop note:
+delete, only among the sender's own messages. A receiver that doesn't have the target yet keeps the
+change and applies it when the message comes ("Changes in any order", below). Interop note:
 Lite builds before this change sent the envelope id (64 hex characters) in the `*_target_id` fields
 and their own local row id in `reply_to_id`; a receiver SHOULD still accept a target that isn't a
 decimal number as an envelope id. Apps never put a local id or an envelope id on the wire.
@@ -873,6 +874,26 @@ decimal number as an envelope id. Apps never put a local id or an envelope id on
 | `sticker` | object | `message`, with `text` = its emoji | A sticker (§5.6) |
 | `voice_played` | [envelope id] | note | "I played these voice messages" (§5.1). At most 100. |
 | `delivery_report` | `{device, items:[{env_id, random_id, via, at_ms}]}` | note | "These reached this device". At most 200 items. `device` is the device's name in plain words, `via` the route in plain words (`"direct P2P"`), `at_ms` the receiver's clock; never an address. A receiver sends one for the messages of each push it takes from a contact; apps show the sender's "delivered" tick from it. A message with a file is reported only once the whole file is here (every part, §5.3), so a tick never claims a file that hasn't arrived. Likewise a read mark (`read_up_to_ms`) shows a file message read only once it was also reported delivered. |
+
+**Changes in any order.** Edits, deletes and reactions can arrive before their message, or in
+another order than they were made. The result MUST be the same in every order:
+
+- **Edit:** only the author's counts. The newest wins: the greater `hlc_ms`, then the greater
+  envelope id as text.
+- **Delete:** only the author's counts. It wins over every edit, whichever came first, and nothing
+  undoes it.
+- **Reaction:** each person has one per message. The newest wins: the greater `hlc_ms`, then the
+  greater emoji as bytes. An empty emoji takes it back, and a receiver remembers that, so an older
+  reaction that comes late doesn't return.
+- **A change whose message isn't here** waits for it in the same conversation. A receiver SHOULD keep
+  it for 30 days and limit what waits. Veasna Messenger keeps 1,000 changes and 2 MiB per
+  conversation, and 5,000 changes and 8 MiB in all. Over a limit the oldest go first, and deletes
+  are kept before edits and reactions.
+
+A waiting change shows nothing and sends nothing. It is applied once and then forgotten.
+
+*Note:* apps before this rule ignore a change that comes before its message, and let the edit that
+arrives last win.
 
 A **note** is an `edit` envelope with no `edit_target_id`. Notes carry control data that older
 apps can safely ignore.
@@ -2140,6 +2161,26 @@ person, the newer `updated_ms` wins. An entry dated more than 10 minutes ahead i
 | none, with `declined_ms` | Their request was declined: remove it. |
 | none, when blocked here | Unblocked: remove them. |
 
+**Mail before the contacts.** A newly linked device may get mail from a contact before its first
+snapshot. Taking mail clears it from the relay mailbox (§9.2) and from the sender's queue, so
+refusing it would lose it on this device until history brings it (§7.2). Therefore:
+
+- While a linked device has not taken a snapshot with at least one entry, and for 7 days at most, it
+  SHOULD keep mail from people it doesn't know. It checks that mail as always (§4.4) but doesn't
+  show it.
+- When that snapshot comes, mail from the people approved on it is taken as if it had just arrived,
+  with every check done again. The rest is dropped. From then on mail from an unknown person is
+  refused at once, except a contact request.
+- Accepting someone on this device MUST NOT bring up mail they sent before.
+- Envelopes that another own device wrote to a person not known here wait too, at any time, for up
+  to 30 days.
+- Limits (Veasna Messenger): 200 envelopes and 4 MiB per sender; 1,000 envelopes and 16 MiB from all
+  other people; 2,000 envelopes and 32 MiB from the account's own devices, which strangers' mail
+  doesn't count towards.
+
+Waiting mail sends nothing. When it is taken, it gets the one delivery report (§4.5) that any
+message gets.
+
 An unblock leaves nobody to list, so for 30 days after it a device keeps sending an entry for that
 person with `contact`, `blocked` and `approved` all false, dated when they were unblocked. A
 device that unblocked someone ignores older entries that still block them.
@@ -2876,6 +2917,9 @@ stays.
 | Sticker file | static WebP, one side 512 px, 256 KiB (§5.6) |
 | `group_invite` | one waiting per group; expires after 7 days (§4.8.8) |
 | `device_caps` | 16 names, 32 characters each (§4.8.10) |
+| Changes waiting for their message | 1,000 and 2 MiB per conversation, 5,000 and 8 MiB in all, 30 days (§4.5) |
+| Mail waiting for the first contact snapshot | 200 and 4 MiB per sender, 1,000 and 16 MiB in all, 7 days (§7.1) |
+| Own devices' mail waiting for its contact | 2,000 and 32 MiB, 30 days (§7.1) |
 | Revocations per own-device note | 100, the 32 newest per account (§4.7.1) |
 | Items per `own_pins` note | 200, and the envelope under 64 KiB (§7.4) |
 | Items per `own_pins` snapshot answer | 2,000 (§7.4) |
@@ -2901,6 +2945,7 @@ HLC (§4.1) keeps a device's own envelopes in order even when its clock steps ba
 
 | Date | Change |
 |---|---|
+| 2026-12-29 | §4.5: edits, deletes and reactions count in any order. §7.1: a newly linked device keeps mail that comes before its contacts. No format change. |
 | 2026-12-27 | §4.7.1: a device linked after a removal hears of it. Each device tells every other own device the revocations it holds (own-device note, new optional field `revocations_hex`), and every device of a contact or group member its account's own ones, each once (§4.8.6 entries: new optional field `revocations_hex`). The receiver verifies each one. Optional fields; no version bump. |
 | 2026-12-27 | §7.2: history from an own device is judged by the time it was signed, so messages stay good after their certificate ends or their device is removed; refused envelopes are remembered. §2.3 points there. No format change. |
 | 2026-12-27 | §2.2.1 Renewing a certificate (new): when a device renews its own, who hears of it and how often. No format change. |
