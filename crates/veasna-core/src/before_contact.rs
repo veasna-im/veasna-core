@@ -15,6 +15,7 @@
 //!
 //! Nothing is sent because of it except the delivery report every message gets once.
 
+use crate::group_wait::Route;
 use crate::{ContactState, Core, Event, Result, file_parts, key32};
 use rusqlite::params;
 use std::collections::{HashMap, HashSet};
@@ -210,7 +211,7 @@ impl Core {
     /// Takes one kept envelope as if it had just arrived.
     fn take_waiting(&mut self, id: &str, json: &str, now_ms: i64) -> Result<()> {
         if let Ok(env) = Envelope::from_json(json) {
-            match self.take(&env, now_ms, false) {
+            match self.take(&env, now_ms, Route::default()) {
                 Ok(Event::Ignored | Event::Duplicate) => {}
                 Ok(event) => {
                     self.late.push(Late { event, env_id: env.id.clone(), random_id: env.random_id });

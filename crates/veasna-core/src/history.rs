@@ -1,15 +1,17 @@
 //! History between own devices (PROTOCOL §7.2): each side offers the envelope ids it holds per
 //! chat, and gets what it lacks, rewrapped for it.
 
+use crate::group_wait::Route;
 use crate::{Core, Error, Event, Result, key32};
 use rusqlite::{OptionalExtension, params};
+use std::collections::HashSet;
 use veasna_proto::body::Body;
 use veasna_proto::envelope::{Envelope, Kind, Opened};
 use veasna_proto::frames::{BlobWant, MAX_FETCH_BLOBS, SyncChat};
 use veasna_proto::identity::{DeviceCert, PublicKey, dm_conv_uid, local_dm_chat_id};
 
 /// What one answer carries at most, in serialized envelope bytes. The rest comes next round.
-const MAX_REPLY_BYTES: usize = 12 * 1024 * 1024;
+pub(crate) const MAX_REPLY_BYTES: usize = 12 * 1024 * 1024;
 
 /// From a device whose certificate has ended or that was removed since, take what tells about the
 /// past. What speaks for the device today (it invites, answers, or names its keys and
@@ -46,7 +48,7 @@ fn for_good(e: &Error) -> bool {
 
 impl Core {
     /// The conversations history sync covers: every approved contact's, by local chat id.
-    fn sync_chats(&self) -> Result<Vec<(i64, [u8; 32])>> {
+    pub(crate) fn sync_chats(&self) -> Result<Vec<(i64, [u8; 32])>> {
         let me = self.root();
         Ok(self
             .approved_roots()?
@@ -122,7 +124,7 @@ impl Core {
     }
 
     /// Whether we were given this envelope before and don't take it (now, or ever).
-    fn skipped(&self, env_id: &str) -> Result<bool> {
+    pub(crate) fn skipped(&self, env_id: &str) -> Result<bool> {
         Ok(self
             .store
             .db
@@ -146,17 +148,19 @@ impl Core {
             .is_some())
     }
 
-    fn skip(&self, env: &Envelope, from: &PublicKey, held: bool) -> Result<()> {
+    /// Remembers that `from` gave us an envelope we don't take: ever, or (`held`) until its
+    /// sender's attestation is here.
+    pub(crate) fn skip(&self, env: &Envelope, from: &[u8], held: bool) -> Result<()> {
         let conv = hex::decode(&env.conv_uid).unwrap_or_default();
         self.store.db.execute(
             "INSERT INTO history_skip (env_id, device, conv, hlc_ms, held) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(env_id, device) DO UPDATE SET held = ?5",
-            params![env.id, &from[..], conv, env.hlc_ms, held],
+            params![env.id, from, conv, env.hlc_ms, held],
         )?;
         Ok(())
     }
 
-    fn is_held(&self, env_id: &str) -> Result<bool> {
+    pub(crate) fn is_held(&self, env_id: &str) -> Result<bool> {
         Ok(self
             .store
             .db
@@ -206,6 +210,17 @@ impl Core {
         since_ms: i64,
         to: &DeviceCert,
     ) -> Result<(Vec<Envelope>, Vec<String>)> {
+        let (give, want, _) = self.answer_chats(offer, since_ms, to)?;
+        Ok((give, want))
+    }
+
+    /// [`Core::sync_answer`], and the bytes it takes.
+    pub(crate) fn answer_chats(
+        &self,
+        offer: &[SyncChat],
+        since_ms: i64,
+        to: &DeviceCert,
+    ) -> Result<(Vec<Envelope>, Vec<String>, usize)> {
         if to.user_root_pub != self.root() {
             return Err(crate::Error::NotAllowed);
         }
@@ -213,13 +228,13 @@ impl Core {
         let mut want = Vec::new();
         let mut bytes = 0usize;
         for (chat_id, conv) in self.sync_chats()? {
-            let theirs: std::collections::HashSet<&str> = offer
+            let theirs: HashSet<&str> = offer
                 .iter()
                 .filter(|c| c.chat_id == chat_id)
                 .flat_map(|c| c.ids.iter().map(String::as_str))
                 .collect();
             let held = self.held(&conv, since_ms)?;
-            let mine: std::collections::HashSet<&str> = held.iter().map(|h| h.0.as_str()).collect();
+            let mine: HashSet<&str> = held.iter().map(|h| h.0.as_str()).collect();
             for (id, _, len) in &held {
                 if !theirs.contains(id.as_str()) && bytes + len <= MAX_REPLY_BYTES {
                     if let Some(env) = self.envelope_for(id, to)? {
@@ -234,26 +249,52 @@ impl Core {
                 }
             }
         }
-        Ok((give, want))
+        Ok((give, want, bytes))
     }
 
-    /// The envelopes another own device asked for, rewrapped for it.
+    /// The envelopes of the chats with contacts that another own device asked for, rewrapped for it.
     pub fn sync_give(&self, want: &[String], to: &DeviceCert) -> Result<Vec<Envelope>> {
         if to.user_root_pub != self.root() {
             return Err(crate::Error::NotAllowed);
         }
+        let mut room = MAX_REPLY_BYTES;
+        Ok(self.give_chats(want, to, &mut room)?.0)
+    }
+
+    /// Those of `want` that belong to the chats of this section, as far as `room` (bytes) allows,
+    /// and whether some were left out for it. Nothing else that is stored here is given: no group
+    /// message (§7.2.1), no group event, no note between own devices.
+    pub(crate) fn give_chats(
+        &self,
+        want: &[String],
+        to: &DeviceCert,
+        room: &mut usize,
+    ) -> Result<(Vec<Envelope>, bool)> {
+        let chats: HashSet<[u8; 32]> = self.sync_chats()?.into_iter().map(|(_, conv)| conv).collect();
         let mut out = Vec::new();
-        let mut bytes = 0usize;
         for id in want {
-            if let Some(env) = self.envelope_for(id, to)? {
-                bytes += env.ciphertext.len() + 600;
-                if bytes > MAX_REPLY_BYTES {
-                    break;
-                }
-                out.push(env);
+            if !self.conv_of_envelope(id)?.is_some_and(|c| chats.contains(&c)) {
+                continue;
             }
+            let Some(env) = self.envelope_for(id, to)? else { continue };
+            let size = env.to_json().len();
+            if size > *room {
+                return Ok((out, true));
+            }
+            *room -= size;
+            out.push(env);
         }
-        Ok(out)
+        Ok((out, false))
+    }
+
+    /// The conversation a stored envelope belongs to.
+    fn conv_of_envelope(&self, env_id: &str) -> Result<Option<[u8; 32]>> {
+        let conv: Option<Vec<u8>> = self
+            .store
+            .db
+            .query_row("SELECT conv FROM envelopes WHERE env_id = ?1", params![env_id], |r| r.get(0))
+            .optional()?;
+        conv.map(|c| key32(&c)).transpose()
     }
 
     /// Takes history from another own device (§7.2). Returns how many were new, and their events.
@@ -273,24 +314,30 @@ impl Core {
         {
             return (0, Vec::new());
         }
-        let mut sorted: Vec<&Envelope> = envelopes.iter().collect();
+        // Group events are never history: the state of a group comes as it is (§7.2.1).
+        let mut sorted: Vec<&Envelope> =
+            envelopes.iter().filter(|e| e.kind != Kind::GroupEvent.as_str()).collect();
         // Messages before the edits, deletes and reactions that point at them.
         sorted.sort_by_key(|e| e.hlc_ms);
         let mut n = 0;
         let mut events = Vec::new();
         for e in sorted {
-            match self.take(e, now_ms, true) {
+            match self.take(e, now_ms, Route { history: true, from: Some(from) }) {
                 Ok(Event::Duplicate) => {}
                 Ok(Event::Ignored) if self.is_held(&e.id).unwrap_or(false) => {
                     let _ = self.skip(e, &from.device_sign_pub, true);
                 }
+                // Its key isn't here yet: it isn't a message yet (§4.8.3).
+                Ok(Event::Ignored) if self.is_waiting(&e.id).unwrap_or(false) => {}
                 Ok(ev) => {
                     n += 1;
                     events.push(ev);
                 }
                 Err(err) => {
                     tracing::debug!("history {}: {err}", e.id);
-                    if for_good(&err) {
+                    // A group message is judged only by what doesn't change: its key is here.
+                    let group = e.group_epoch.is_some() && !matches!(err, Error::Store(_));
+                    if group || for_good(&err) {
                         let _ = self.skip(e, &from.device_sign_pub, false);
                     }
                 }
@@ -301,10 +348,17 @@ impl Core {
 
     /// Files of stored messages this device doesn't hold yet, to ask an own device for.
     pub fn missing_blobs(&self) -> Result<Vec<BlobWant>> {
+        self.missing_blobs_of(true)
+    }
+
+    /// [`Core::missing_blobs`], without the files of groups unless `groups` (§7.2.1).
+    pub(crate) fn missing_blobs_of(&self, groups: bool) -> Result<Vec<BlobWant>> {
         let rows: Vec<String> = {
-            let mut st =
-                self.store.db.prepare("SELECT body FROM messages WHERE deleted = 0 ORDER BY hlc_ms DESC")?;
-            st.query_map([], |r| r.get(0))?.filter_map(|r| r.ok()).collect()
+            let mut st = self.store.db.prepare(
+                "SELECT body FROM messages WHERE deleted = 0
+                 AND (?1 OR conv NOT IN (SELECT uid FROM groups)) ORDER BY hlc_ms DESC",
+            )?;
+            st.query_map(params![groups], |r| r.get(0))?.filter_map(|r| r.ok()).collect()
         };
         let mut out: Vec<BlobWant> = Vec::new();
         for body in rows {

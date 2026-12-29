@@ -980,7 +980,12 @@ impl Core {
             )?;
             n += 1;
         }
-        let me = self.root();
+        Ok(n + self.send_group_caps(now_ms)?)
+    }
+
+    /// The part of [`Core::send_caps`] for the groups.
+    fn send_group_caps(&mut self, now_ms: i64) -> Result<usize> {
+        let mut n = 0;
         let groups: Vec<(Vec<u8>, i64)> = {
             let mut st = self.store.db.prepare("SELECT uid, epoch FROM groups WHERE left = 0")?;
             st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.filter_map(|r| r.ok()).collect()
@@ -990,7 +995,6 @@ impl Core {
             if !self.is_group(&uid)? {
                 continue;
             }
-            let _ = me;
             let sent: Option<(i64, i64)> = self
                 .store
                 .db
@@ -1007,12 +1011,13 @@ impl Core {
             if !due {
                 continue;
             }
-            self.send_group(&uid, Kind::Edit, &Self::caps_note(), false, now_ms)?;
-            self.store.db.execute(
-                "INSERT INTO caps_sent_group (uid, epoch, at_ms) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(uid) DO UPDATE SET epoch = ?2, at_ms = ?3",
-                params![&uid[..], epoch, now_ms],
-            )?;
+            self.send_group_once(&uid, &Self::caps_note(), now_ms, |db| {
+                db.execute(
+                    "INSERT INTO caps_sent_group (uid, epoch, at_ms) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(uid) DO UPDATE SET epoch = ?2, at_ms = ?3",
+                    params![&uid[..], epoch, now_ms],
+                )
+            })?;
             n += 1;
         }
         Ok(n)
@@ -1022,7 +1027,8 @@ impl Core {
     /// round; it sends nothing when nothing is due.
     pub fn run_group_tasks(&mut self, now_ms: i64) -> Result<usize> {
         // First: nobody can be told anything once this certificate has ended (§2.2.1).
-        let told = self.tell_groups_cert(now_ms)?;
+        let told = self.tell_groups_cert(now_ms)? + self.tell_new_groups(now_ms)?;
+        self.open_waiting(now_ms)?;
         let a = self.run_heals(now_ms)?;
         let b = self.resend_invites(now_ms)?;
         let c = self.send_caps(now_ms)?;
@@ -1167,6 +1173,40 @@ mod tests {
         settle(&mut [&mut a, &mut b, &mut c, &mut d], t + 31);
         let cg = c.group(&uid).expect("g").expect("g");
         assert!(cg.removed && cg.left);
+    }
+
+    #[test]
+    fn a_capability_note_is_queued_and_marked_in_one_step() {
+        let (mut a, mut b) = (core("Alice"), core("Bob"));
+        befriend(&mut a, &mut b, T0);
+        a.create_group("Trip", &[b.root()], T0 + 10).expect("group");
+        let notes = |c: &Core| -> i64 {
+            c.store
+                .db
+                .query_row(
+                    "SELECT count(*) FROM envelopes WHERE json_extract(json, '$.group_epoch') IS NOT NULL",
+                    [],
+                    |r| r.get(0),
+                )
+                .expect("count")
+        };
+        // It can't be marked as sent: then it isn't queued either.
+        a.store
+            .db
+            .execute_batch(
+                "CREATE TEMP TRIGGER no_mark BEFORE INSERT ON caps_sent_group
+                 BEGIN SELECT RAISE(ABORT, 'no mark'); END;",
+            )
+            .expect("trigger");
+        for r in 0..3 {
+            assert!(a.run_group_tasks(T0 + MIN + r).is_err());
+            assert_eq!(notes(&a), 0);
+        }
+        a.store.db.execute_batch("DROP TRIGGER no_mark;").expect("drop");
+        for r in 0..3 {
+            a.run_group_tasks(T0 + 2 * MIN + r).expect("tasks");
+            assert_eq!(notes(&a), 1);
+        }
     }
 
     #[test]

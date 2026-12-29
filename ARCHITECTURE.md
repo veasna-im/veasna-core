@@ -29,6 +29,7 @@ veasna-core/                       Cargo workspace
 │   │   ├── body.rs                §4.5 body fields (serde, unknown fields ignored)
 │   │   ├── blob.rs                §5   chunked file encryption
 │   │   ├── frames.rs              §6.2, §7.2 frame types and codec
+│   │   ├── group_sync.rs          §7.2.1 groups in the history sync
 │   │   ├── relay_list.rs          §10  signed relay list
 │   │   └── tests/vectors.rs       loads test-vectors/vectors.json
 │   ├── veasna-core/               the engine (async, tokio)

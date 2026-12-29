@@ -1170,7 +1170,10 @@ work the same way; `read_up_to_ms` isn't used in groups.
 2. Find the key for `group_epoch`. If you don't hold it yet, **keep the envelope** and try again when
    a `group_event` brings that epoch. ImCloud applies the `group_event`s of a batch before it opens
    the messages in it, and senders send the key first, but envelopes from different senders can
-   still arrive in any order.
+   still arrive in any order. Remove a waiting envelope only after it was taken. Limit what waits, by
+   number and by size (§11): Lite keeps it for 30 days, and less for what the device of someone who is
+   neither a contact nor a member of a group known here brought. That is counted by the device that
+   brought it, and makes room for the rest.
 3. Derive `msg_key`, decrypt, parse `inner` keeping the exact `body` bytes, and verify `sender_cert`
    with no expected root (any root may have signed it).
 4. Refuse it if the sender's root is not in the current member list, if the device is revoked, or if
@@ -1231,7 +1234,9 @@ A receiver acts on it only when it holds the group and the sender is in its curr
 It keeps a certificate only when it verifies (§2.2) and names that member's root, and only for
 members in that list. Apps that don't know the field ignore it, as ImCloud does `group_routes`.
 Members who are still unreachable get the message when the sender reaches them later.
-A device that renewed its certificate sends one too, with only its own entry (§2.2.1).
+A device that renewed its certificate sends one too, with only its own entry (§2.2.1). So does a
+device that got a group from another device of its account (§7.2.1): once to each device of the members
+who aren't contacts, which then send to it.
 
 An app that implements §4.8.7 MUST also send `group_devices` after every `init` and `rotate_key`, as
 this section says, and apply it as written. It never shares an envelope with `group_event`.
@@ -2273,7 +2278,8 @@ fetch_blobs {blobs: [{sha256_hex, file_key_hex, file_name}] ≤ 32}  →
   the time the message was signed, not by today. It accepts a certificate that was still valid at
   the envelope's `hlc_ms` (or now, if that is earlier), and a device removed later (§2.3) when
   `hlc_ms` is before `revoked_at_ms`. Anything signed after that is refused. This holds only
-  for the 1:1 chats of this section, and only from an own device that isn't removed. Everything
+  for the 1:1 chats of this section, and only from an own device that isn't removed (group messages:
+  §7.2.1). Everything
   that comes another way MUST be checked against the clock and every revocation, whatever its date:
   a sender chooses `hlc_ms`, so the date alone proves nothing. Here it is good enough because the own
   device took the message when it was new, with those strict checks. Someone with the key of an
@@ -2292,10 +2298,74 @@ fetch_blobs {blobs: [{sha256_hex, file_key_hex, file_name}] ≤ 32}  →
   certificates here too, and is sent those envelopes again each round.)
 - **Blobs:** the answering device rebuilds them from its decrypted copy (§5).
 - **Which chats:** the DM conversations of approved contacts, by local chat id (§2.5), with every
-  envelope kept for them (messages, edits, deletes, reactions and notes).
+  envelope kept for them (messages, edits, deletes, reactions and notes). A device gives nothing else
+  that is asked for by id. Groups: §7.2.1.
 - **When (Lite):** a device dials each other device of its account soon after start and every 10
   minutes; one that can't be reached is tried again after 2 minutes. An answer carries at most
   about 12 MiB of envelopes; the rest comes with the next round.
+
+#### 7.2.1 Groups
+
+`sync_offer`, `sync_reply` and `sync_wanted` may have one more optional field, `groups`. Its presence
+says "I can take groups". A device that has the field in an offer answers with it. What else is in it, and
+every group envelope, goes **only** to a device whose last sync message to us had the field.
+
+```
+groups = {v: 1, list?: [entry], states?: [state], ask?: [entry], reads?: [{group_uid_hex, read_ms}], more?: true}
+entry  = {group_uid_hex, epoch, left?: true, keys?: [[first, last]], ids?: [env id], hlcs?: [hlc_ms],
+          skip?: [env id], from_ms?, read_ms?}
+state  = {group_uid_hex, epoch, state?: fields, by_hex?, before?: fields, keys?: [[epoch, key hex]],
+          devices?: [member], names?: [[root hex, name]]}
+fields = {title, members_hex, order_hex, admins_hex, owner_hex?, prev_owner_hex?, succeeded_ms?}
+```
+
+- **`list`** (in `sync_offer`): the groups the dialer knows. `epoch` is the epoch of the state it holds,
+  `keys` the epochs whose key it holds, as ranges, the newest first (at most 200 ranges). `ids` are the
+  newest group messages it holds, with edits, deletes, reactions and notes, and `hlcs` their times; the
+  list is complete for messages later than `from_ms` (absent: complete). `skip` names messages it
+  refused or that wait for their key: they aren't sent to it, and it can't give them. `read_ms` is how
+  far the person has read. A group the account left has only `epoch` and `left`.
+- **The answer** (in `sync_reply`) holds only what the list leaves out: `states`, group messages in
+  `envelopes`, and later read marks in `reads`. `ask` names the groups whose state or keys the answering
+  device lacks itself, with the epoch and `keys` it holds (`epoch` 0: it doesn't know the group), and
+  `want` the messages it lacks. `sync_wanted` brings them, and `ack.accepted` then counts the groups that
+  changed too.
+- **`state`** is the group as the giving device holds it (§4.8.7), never rebuilt from stored
+  `group_event`s. It is absent when only keys are missing. `by_hex` and `before` are who made the epoch
+  and the state before it (§4.8.7.2). `devices` are entries as in `group_devices` (§4.8.6), `names` the
+  names members last sent in groups. `group_event` envelopes MUST NOT be handed over, and a receiver
+  ignores them here.
+- **`more`**: with a `list`, that more groups are held than it names; else, that something didn't fit
+  and comes in the next round.
+- **Only between own devices.** All of this is taken from, and given to, a known device of the same
+  account that isn't removed, over the direct connection. Group keys never go to a relay mailbox this way,
+  and are never sealed to the account-sync key.
+- **Taking a state.** The higher epoch wins. For the epoch held, the state held stays; for that one and
+  earlier ones only missing keys are kept, and a key held for an epoch is never replaced. A state is
+  ignored when the account isn't in its member list, or when the key of its epoch is neither in it nor held.
+  A group that was left comes back only with an epoch above every one known here. A device that
+  missed the leaving isn't told of it in the sync: it goes on showing the group. Taking anything here
+  never sends a key, a rekey, a vote or an answer. Members this device has never heard from count as
+  heard from when the state is taken (§4.8.7.1).
+- **Taking a message.** As in §4.8.3, with two differences: its author needn't be a member any more, and
+  the certificate is judged by the time the message was signed. A message signed by a removed device is
+  refused, as when it comes live. Notes in old messages have no effect.
+- **Quiet.** Nothing that comes this way raises a notification, and what is older than the read mark
+  isn't unread. A mark only moves forward. One more than 10 minutes ahead of the receiver's clock is
+  ignored, and a device never sends one later than its own clock.
+- **Limits:** §11. The 1:1 chats come first, and the groups get what is left of the 12 MiB. For a group with
+  more than 4,000 messages, or when all groups together have more than 16,000, only the newest are kept in
+  step.
+- **When:** in the same sync as the 1:1 chats. When two devices learn for the first time that both take
+  groups, the next round follows at once. After that the dialer lists its groups only when something
+  about groups changed on it since its last complete round with that device (a key, an epoch, a message, a
+  read mark, a group joined or left), or once a day; otherwise it sends only `{v: 1}`. When the dialer took
+  something, or something was held back and the other side took what it got, one more round follows at
+  once. Nothing is repeated because the other device stays silent.
+- **Other people** hear only what §4.8.6 says: one `group_devices` note.
+
+**Older apps.** An app that doesn't know the field ignores it and leaves it out of its own messages, so it
+is never sent anything about groups here. Its contacts and 1:1 history go on as before.
 
 ### 7.3 Same-LAN direct path between own devices
 
@@ -2933,6 +3003,9 @@ stays.
 | Changes waiting for their message | 1,000 and 2 MiB per conversation, 5,000 and 8 MiB in all, 30 days (§4.5) |
 | Mail waiting for the first contact snapshot | 200 and 4 MiB per sender, 1,000 and 16 MiB in all, 7 days (§7.1) |
 | Own devices' mail waiting for its contact | 2,000 and 32 MiB, 30 days (§7.1) |
+| Groups in a sync | 500; ids of 4,000 messages per group and 16,000 in all; 4 MiB of envelopes and state per group in one answer (§7.2.1) |
+| A group's state in a sync | 64 KiB; keys of the newest 1,000 epochs (§7.2.1) |
+| Group messages waiting for their key | 2,000 and 8 MiB per group, 8,000 and 32 MiB in all, 30 days; 200 and 4 MiB per device of a stranger (§4.8.3) |
 | Revocations per own-device note | 100, the 32 newest per account (§4.7.1) |
 | Items per `own_pins` note | 200, and the envelope under 64 KiB (§7.4) |
 | Items per `own_pins` snapshot answer | 2,000 (§7.4) |
@@ -2960,6 +3033,7 @@ HLC (§4.1) keeps a device's own envelopes in order even when its clock steps ba
 |---|---|
 | 2026-12-29 | §3.3 and §6.2: mail that comes before a `contact_accept` waits for it, and a sender puts its accept first. No format change. |
 | 2026-12-29 | §4.5: edits, deletes and reactions count in any order. §7.1: a newly linked device keeps mail that comes before its contacts. No format change. |
+| 2026-12-29 | §7.2.1 Groups in the history sync (new): a newly linked device gets the account's groups, their keys and older messages from another own device. New optional field `groups` in `sync_offer`, `sync_reply` and `sync_wanted`; it goes only to devices that send it too. §4.8.3: limits by size for messages that wait for a key. §4.8.6: such a device sends the members who aren't contacts one `group_devices` note. Older apps ignore the field; no version bump. |
 | 2026-12-27 | §4.7.1: a device linked after a removal hears of it. Each device tells every other own device the revocations it holds (own-device note, new optional field `revocations_hex`), and every device of a contact or group member its account's own ones, each once (§4.8.6 entries: new optional field `revocations_hex`). The receiver verifies each one. Optional fields; no version bump. |
 | 2026-12-27 | §7.2: history from an own device is judged by the time it was signed, so messages stay good after their certificate ends or their device is removed; refused envelopes are remembered. §2.3 points there. No format change. |
 | 2026-12-27 | §2.2.1 Renewing a certificate (new): when a device renews its own, who hears of it and how often. No format change. |

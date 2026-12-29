@@ -335,6 +335,33 @@ fn frames_vector() {
     let bf = frames::encode_blob(&empty).expect("enc");
     assert_eq!(hex::encode(&bf), f["blob_empty_file"]);
 
+    // Groups in the sync between own devices (§7.2.1): the marker alone, and a list.
+    use veasna_proto::group_sync::{GroupList, GroupPart};
+    let offer = |groups| Message::SyncOffer { chats: Vec::new(), since_ms: 0, groups: Some(groups) };
+    let marker = offer(GroupPart::marker());
+    assert_eq!(hex::encode(frames::encode_json(&marker).expect("enc")), f["sync_offer_groups"]);
+    let list = offer(GroupPart {
+        list: Some(vec![GroupList {
+            group_uid_hex: "33".repeat(32),
+            epoch: 3,
+            keys: vec![(2, 3)],
+            ids: vec!["44".repeat(32)],
+            hlcs: vec![1_767_225_600_000],
+            skip: vec!["55".repeat(32)],
+            from_ms: 1_767_225_500_000,
+            read_ms: 1_767_225_600_000,
+            ..GroupList::default()
+        }]),
+        ..GroupPart::marker()
+    });
+    let raw = bytes(&f["sync_offer_group_list"]);
+    assert_eq!(hex::encode(frames::encode_json(&list).expect("enc")), hex::encode(&raw));
+    assert_eq!(frames::decode(&raw).expect("ok").expect("frame").0, Frame::Json(list));
+    // A `groups` field of another shape reads as absent and leaves the rest of the message whole.
+    let odd: Message =
+        serde_json::from_str(r#"{"t":"sync_reply","envelopes":[],"want":["a"],"groups":7}"#).expect("reads");
+    assert_eq!(odd, Message::SyncReply { envelopes: vec![], want: vec!["a".into()], groups: None });
+
     // Decoding: a stream of frames, split at every byte.
     let mut stream = bytes(&f["blobs_done"]);
     stream.extend_from_slice(&bf);

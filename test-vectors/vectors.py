@@ -1071,6 +1071,11 @@ def main():
             "ack_1": json_frame({"t": "ack", "accepted": 1}).hex(),
             "need": json_frame({"t": "need", "blobs": [H(empty).hex()]}).hex(),
             "blob_empty_file": blob_frame(empty).hex(),
+            "sync_offer_groups": json_frame({"t": "sync_offer", "chats": [], "groups": {"v": 1}}).hex(),
+            "sync_offer_group_list": json_frame({"t": "sync_offer", "chats": [], "groups": {"v": 1, "list": [{
+                "group_uid_hex": "33" * 32, "epoch": 3, "keys": [[2, 3]], "ids": ["44" * 32],
+                "hlcs": [1767225600000], "skip": ["55" * 32], "from_ms": 1767225500000,
+                "read_ms": 1767225600000}]}}).hex(),
         },
         "media_preview": media_preview_vectors(),
         "sticker": sticker_vectors(),

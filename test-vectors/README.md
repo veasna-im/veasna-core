@@ -25,7 +25,7 @@ python3 test-vectors/vectors.py | diff - test-vectors/vectors.json && echo OK
 | `honour_badge`, `honour_badge_official`, `honour_badge_early_bird` | §2.6 |
 | `reputation` | §2.7 (every record, the score formula; cross-checked against ImCloud's `reputation_v1.json`) |
 | `cards` | §3.1 (a v1 and a v2 card for the same device) |
-| `frames` | §6.2 (frame header, compact JSON frames, a blob frame with its hex hash) |
+| `frames` | §6.2 (frame header, compact JSON frames, a blob frame with its hex hash), §7.2.1 (`sync_offer` with the `groups` field: alone, and with a list) |
 | `groups` | §4.8 (group mailbox tag; an `init` key hand-out to Bob; a group message with its `msg_key` and AAD). Opened by ImCloud's own code. |
 | `mailbox` | §9.1–9.2 (a pass derived for one contact, its public key and signature over an envelope id, a registration signature, the `hello` v2 frame) |
 | `quick_drop` | §6.5 (beacon; a classic Noise XX handshake and a whole one-file drop, frame by frame; a hybrid XXpsk3 + ML-KEM handshake with a fixed ciphertext, as in `pq_wrap`). Checked against ImCloud's own code (snow with the same fixed ephemeral keys). |

@@ -25,6 +25,7 @@ pub mod nearby;
 pub mod net;
 mod own;
 mod own_name;
+mod own_sync;
 mod pages;
 mod people;
 mod pins;
@@ -33,6 +34,10 @@ pub use names::{DirSettings, NameView};
 pub use own_name::check_own_name;
 pub use veasna_proto::body::resample_waveform;
 mod group_admin;
+mod group_give;
+mod group_reads;
+mod group_take;
+mod group_wait;
 mod groups;
 mod pq;
 mod pqsig;
@@ -56,6 +61,7 @@ pub use before_contact::Late;
 pub use endorse::{EndorseState, Received};
 pub use error::{Error, Result};
 pub use own::OwnDevice;
+pub use own_sync::{SyncAnswer, SyncOpening, SyncRest, SyncRound, SyncTaken};
 pub use pages::MessagePage;
 pub use people::{AvatarChange, Person, Reputation};
 pub use removal::Removal;
@@ -63,6 +69,7 @@ pub use search::SearchHit;
 pub use send_file::send_file_from;
 pub use store::Store;
 
+use group_wait::{How, Route};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
@@ -1035,12 +1042,19 @@ impl Core {
     /// Takes an envelope from any route: opens it, checks who may write (PROTOCOL §4.4), and
     /// applies it. Nothing is stored unless every check passes.
     pub fn receive(&mut self, env: &Envelope, now_ms: i64) -> Result<Event> {
-        self.take(env, now_ms, false)
+        self.take(env, now_ms, Route::default())
     }
 
-    /// [`Core::receive`], or with `history` an envelope that another device of ours took when it
+    /// [`Core::receive`], from the device on the other end of a connection. A group message that
+    /// has to wait for its key is counted for that device (PROTOCOL §4.8.3).
+    pub fn receive_from(&mut self, env: &Envelope, from: &DeviceCert, now_ms: i64) -> Result<Event> {
+        self.take(env, now_ms, Route { history: false, from: Some(from) })
+    }
+
+    /// [`Core::receive`], or with `route.history` an envelope that another device of ours took when it
     /// was new and now hands over: its sender is judged by the time it was signed (§7.2).
-    pub(crate) fn take(&mut self, env: &Envelope, now_ms: i64, history: bool) -> Result<Event> {
+    pub(crate) fn take(&mut self, env: &Envelope, now_ms: i64, route: Route<'_>) -> Result<Event> {
+        let history = route.history;
         let known: Option<i64> = self
             .store
             .db
@@ -1056,7 +1070,12 @@ impl Core {
             return self.take_announcement(env, now_ms);
         }
         if let Some((uid, epoch)) = env.group_of()? {
-            return self.receive_group(env, uid, epoch, now_ms);
+            if !self.can_open(&uid, epoch)? {
+                self.keep_waiting(env, &uid, epoch, route, now_ms)?;
+                return Ok(Event::Ignored);
+            }
+            let how = if history { How::History } else { How::Live };
+            return self.receive_group(env, uid, epoch, how, now_ms);
         }
         // Revocations of the sender's root are checked inside open, once we know the root.
         let clock = if history { env.hlc_ms.min(now_ms) } else { now_ms };
