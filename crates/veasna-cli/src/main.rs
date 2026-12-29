@@ -711,18 +711,18 @@ async fn repl(node: Arc<Node>) {
                     let size = f.metadata().map_err(|e| e.to_string())?.len();
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     // One 32 MiB part in memory at a time (§5.3).
-                    let sealed = veasna_core::files::seal_file(
+                    let to = root_of(&c).ok_or("bad id")?;
+                    let m = veasna_core::send_file_from(
+                        || node.core(),
                         &mut f,
                         size,
-                        |sha, data| node.core().store_own_blob(sha, data, now()),
+                        now(),
                         |done, all| eprint!("\rsealing {} of {}", human_size(done), human_size(all)),
+                        || false,
+                        |core, sealed| core.send_sealed_file(&to, sealed, &name, mime_of(&name), now()),
                     )
                     .map_err(|e| e.to_string())?;
                     eprintln!();
-                    let m = node
-                        .core()
-                        .send_sealed_file(&root_of(&c).ok_or("bad id")?, sealed, &name, mime_of(&name), now())
-                        .map_err(|e| e.to_string())?;
                     println!("#{} sending {}", m.id, m.file.as_ref().map(file_line).unwrap_or_default());
                     node.kick();
                 }

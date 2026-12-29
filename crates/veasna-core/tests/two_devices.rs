@@ -754,6 +754,29 @@ fn the_same_file_sent_three_times_settles() {
 }
 
 #[test]
+fn a_stopped_send_leaves_nothing_behind() {
+    use veasna_core::files::seal_file;
+    let (a, _) = friends();
+    let part = vec![7u8; veasna_proto::blob::PART_PLAIN];
+    let mut stored = Vec::new();
+    // The person stops after the first part: the reader ends early.
+    let stopped = seal_file(
+        &mut std::io::Cursor::new(&part),
+        part.len() as u64 + 9,
+        |sha, data| {
+            stored.push(sha.to_string());
+            a.store_own_blob(sha, data, T0 + 5)
+        },
+        |_, _| {},
+    );
+    assert!(stopped.is_err());
+    assert_eq!(stored.len(), 1);
+    assert!(a.blob(&stored[0]).expect("blob").is_some());
+    a.forget_own_blobs(&stored).expect("forget");
+    assert!(a.blob(&stored[0]).expect("blob").is_none());
+}
+
+#[test]
 fn a_big_file_streams_in_and_out_one_part_at_a_time() {
     // An app seals a picked file part by part and saves a received one part by part (§5.3), so
     // neither holds the whole file; forwarding reuses its blobs.
@@ -770,10 +793,14 @@ fn a_big_file_streams_in_and_out_one_part_at_a_time() {
     )
     .expect("seal");
     assert_eq!(seen, vec![(part as u64, plain.len() as u64), (plain.len() as u64, plain.len() as u64)]);
+    let blobs = sealed.blobs().to_vec();
     // A reader that ends early is refused, and nothing is sent.
     assert!(seal_file(&mut std::io::Cursor::new(&plain[..10]), 11, |_, _| Ok(()), |_, _| {}).is_err());
     let sent = a.send_sealed_file(&b.root(), sealed, "video.mp4", "video/mp4", T0 + 10).expect("send");
     assert_eq!(sent.file.as_ref().expect("f").parts_total, 2);
+    // What a message names is never removed as unsent.
+    a.forget_own_blobs(&blobs).expect("forget");
+    assert!(blobs.iter().all(|s| a.blob(s).expect("blob").is_some()));
 
     let envs = a.due(T0 + 11).expect("due")[0].envelopes.clone();
     carry(&mut a, &mut b, T0 + 11);

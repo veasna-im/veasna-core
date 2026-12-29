@@ -41,6 +41,7 @@ pub mod relay_admin;
 pub mod relays;
 mod removal;
 mod renewal;
+mod send_file;
 pub mod status;
 pub mod sticker_maker;
 pub mod stickers;
@@ -57,6 +58,7 @@ pub use own::OwnDevice;
 pub use pages::MessagePage;
 pub use people::{AvatarChange, Person, Reputation};
 pub use removal::Removal;
+pub use send_file::send_file_from;
 pub use store::Store;
 
 use rusqlite::{OptionalExtension, params};
@@ -1670,13 +1672,22 @@ impl Core {
         now_ms: i64,
     ) -> Result<Message> {
         self.require_approved(to)?;
+        let mut stored = Vec::new();
         let sealed = files::seal_file(
             &mut std::io::Cursor::new(plain),
             plain.len() as u64,
-            |sha, data| self.put_blob(sha, data, now_ms),
+            |sha, data| {
+                self.put_blob(sha, data, now_ms)?;
+                stored.push(sha.to_string());
+                Ok(())
+            },
             |_, _| {},
-        )?;
-        self.send_sealed(to, sealed, meta, voice, now_ms)
+        );
+        let made = sealed.and_then(|sealed| self.send_sealed(to, sealed, meta, voice, now_ms));
+        if made.is_err() {
+            self.clean_up_unsent(&stored);
+        }
+        made
     }
 
     /// Keeps a blob of a file this device is sending ([`files::seal_file`] hands them over one by

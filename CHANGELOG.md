@@ -4,6 +4,7 @@ Plain-language notes for people who use or build on veasna-core. Newest first.
 
 ## Unreleased
 
+- A file that isn't sent leaves nothing behind: when it is stopped, can't be read to its end, or its message can't be made, the parts that were already encrypted and stored are removed. New `send_file_from` does the whole sending and asks once more, just before the message is made, whether it was stopped. `Core::forget_own_blobs` never removes a part that a message names. FFI: `ByteSource` has a new method, `stopped`.
 - An app can mark a chat read only up to the message the person has really seen: `Core::mark_read_to`, FFI `mark_read_to`. `mark_read` still marks the whole chat. Nothing changes on the wire.
 - Apps can read a chat of any length, a part at a time. `Core::messages_at` gives the messages around one of them, or the newest ones, says whether there are more on either side, and brings the messages they answer. Albums are the same as in the whole chat (PROTOCOL §5.2), also when a part starts inside a long row of photos. FFI `messages_at`. Showing answers in a chat with very many messages is much quicker too. Nothing changes on the wire.
 - A message from someone who has just accepted your contact request is no longer lost when it gets to you before their accept does. The device keeps it, without showing it, and it goes into the chat when the accept comes. This is only for people you asked yourself, with limits, and it is dropped when you block them. A file they send that early comes as soon as the accept is there. Nothing changes on the wire.
