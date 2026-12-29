@@ -521,6 +521,33 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         UPDATE group_waiting SET tried = 0 WHERE uid = NEW.uid;
     END;
     "#,
+    // 33: polls (§4.9). Every vote (`closes` 0) and close (1), by the poll it names, whether the poll is
+    // here or not; the envelope itself stays in `envelopes`. For this device's own votes: when the
+    // last one went out, and one held back since (`late`: a close came first, so it never goes).
+    // Closes to send again after a device was removed. And how far the envelopes from before this
+    // version were read for polls: a row while that isn't done. Until then `ballot_new` has the
+    // messages with the polls this device made itself.
+    r#"
+    CREATE TABLE ballot_notes (
+        env_id TEXT PRIMARY KEY, conv BLOB NOT NULL, asker BLOB NOT NULL, message_id INTEGER NOT NULL,
+        closes INTEGER NOT NULL, sender BLOB NOT NULL, at_ms INTEGER NOT NULL, device BLOB NOT NULL,
+        note TEXT NOT NULL
+    );
+    CREATE INDEX ballot_notes_poll
+        ON ballot_notes(conv, asker, message_id, closes, sender, at_ms, env_id);
+    CREATE TABLE ballot_mine (
+        conv BLOB NOT NULL, asker BLOB NOT NULL, message_id INTEGER NOT NULL,
+        sent_ms INTEGER NOT NULL DEFAULT 0, picks TEXT, at_ms INTEGER NOT NULL DEFAULT 0,
+        late INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (conv, asker, message_id)
+    );
+    CREATE TABLE ballot_again (
+        conv BLOB NOT NULL, message_id INTEGER NOT NULL, PRIMARY KEY (conv, message_id)
+    );
+    CREATE TABLE ballot_new (env_id TEXT PRIMARY KEY);
+    CREATE TABLE ballot_reading (after_id TEXT NOT NULL);
+    INSERT INTO ballot_reading (after_id) SELECT '' WHERE EXISTS (SELECT 1 FROM envelopes);
+    "#,
 ];
 
 /// An open store.

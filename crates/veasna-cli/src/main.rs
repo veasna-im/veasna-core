@@ -353,6 +353,10 @@ commands:
   edit <n> <#> <text>     edit your message #
   react <n> <#> [emoji]   react to message # (no emoji takes it back)
   delete <n> <#>          delete your message # for everyone
+  poll <n> <question> | <answer> | <answer> ...
+                          send a poll (polls <n> ...: several answers may be chosen)
+  vote <#> [1 3 ...]      vote in poll # by the answers' numbers (none takes the vote back)
+  close <#>               close your poll #, for good
   file <n> <path>         send a file (any size; over 32 MiB in parts)
   save <#> [folder]       save the file of message # (default: this folder)
   chat <n>                show the last messages with n
@@ -703,6 +707,40 @@ async fn repl(node: Arc<Node>) {
                     drop(core);
                     node.kick();
                 }
+                "poll" | "polls" => {
+                    const USAGE: &str = "usage: poll <n> <question> | <answer> | <answer> ...";
+                    let (who, words) = rest.split_once(' ').ok_or(USAGE)?;
+                    let root = pick(&node, who).as_ref().and_then(root_of).ok_or("no such contact")?;
+                    let mut parts = words.split('|').map(str::to_owned);
+                    let question = parts.next().ok_or(USAGE)?;
+                    let answers: Vec<String> = parts.collect();
+                    node.core()
+                        .create_poll(&root, &question, &answers, cmd == "polls", None, now())
+                        .map_err(|e| e.to_string())?;
+                    node.kick();
+                }
+                "vote" | "close" => {
+                    let mut it = rest.split_whitespace();
+                    let id: i64 = it
+                        .next()
+                        .and_then(|s| s.trim_start_matches('#').parse().ok())
+                        .ok_or("usage: vote <#> [1 3 ...], close <#>")?;
+                    let mut core = node.core();
+                    let env_id =
+                        core.message(id).ok().flatten().map(|m| m.env_id).ok_or("no such message")?;
+                    if cmd == "vote" {
+                        let picks = it
+                            .map(|n| n.parse::<u32>().ok().and_then(|n| n.checked_sub(1)))
+                            .collect::<Option<Vec<u32>>>()
+                            .ok_or("answers are numbers from 1")?;
+                        core.vote(&env_id, &picks, now())
+                    } else {
+                        core.close_poll(&env_id, now())
+                    }
+                    .map_err(|e| e.to_string())?;
+                    drop(core);
+                    node.kick();
+                }
                 "file" => {
                     let (who, path) = rest.split_once(' ').ok_or("usage: file <n> <path>")?;
                     let c = pick(&node, who).ok_or("no such contact")?;
@@ -765,6 +803,8 @@ async fn repl(node: Arc<Node>) {
                             "(deleted)".to_string()
                         } else if let Some(f) = &m.file {
                             file_line(f)
+                        } else if let Some(p) = &m.poll {
+                            poll_lines(p)
                         } else {
                             m.text.clone()
                         };
@@ -925,6 +965,17 @@ async fn repl(node: Arc<Node>) {
             println!("! {e}");
         }
     }
+}
+
+/// A poll with who chose what.
+fn poll_lines(p: &veasna_core::Poll) -> String {
+    let state = if p.closed { " (closed)" } else { "" };
+    let mut out = format!("poll: {}{state}", p.question);
+    for (n, a) in p.answers.iter().enumerate() {
+        let names: Vec<&str> = a.voters.iter().map(|v| v.name.as_str()).collect();
+        out.push_str(&format!("\n    {}) {}: {} {}", n + 1, a.text, names.len(), names.join(", ")));
+    }
+    out
 }
 
 fn file_line(f: &veasna_core::FileInfo) -> String {

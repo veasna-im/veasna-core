@@ -721,6 +721,210 @@ def group_key_proof_vector(a_root, a_sign):
             "key_proof": hkdf(b"veasna-group-key-proof-v1", key, info).hex()}}
 
 
+# §4.9: polls. Bodies as written, and what counts. No keys or signatures: the envelope ids are given.
+def ballot_vectors(T0):
+    MAX_AT = 253402300799999
+    KEY = {n: c * 64 for n, c in (("alice", "a"), ("bob", "b"), ("chan", "c"), ("dara", "d"))}
+    MSG = "7000000000000000001"
+    dump = lambda o: json.dumps(o, separators=(",", ":"), ensure_ascii=False)
+
+    # The rules as code, apart from the Rust ones.
+    def whole(n):
+        return type(n) is int and n >= 0
+
+    def line(s, most):
+        return (type(s) is str and 1 <= len(s) <= most and s[0] != " " and s[-1] != " "
+                and not any(ord(c) < 0x20 or 0x7f <= ord(c) <= 0x9f or ord(c) in (0x2028, 0x2029) for c in s))
+
+    def key(s):
+        return type(s) is str and len(s) == 64 and all(c in "0123456789abcdef" for c in s)
+
+    def number(s):
+        return type(s) is str and s.lstrip("-").isdigit() and str(int(s)) == s and -2**63 <= int(s) < 2**63
+
+    def time(o):
+        return whole(o.get("at_ms")) and 1 <= o["at_ms"] <= MAX_AT
+
+    def distinct(p):
+        return type(p) is list and all(whole(n) for n in p) and len(set(p)) == len(p)
+
+    def poll_of(body):
+        o = json.loads(body)
+        b = o.get("ballot")
+        good = (type(b) is dict and whole(b.get("format")) and b["format"] == 1
+                and type(o.get("text")) is str and o["text"] != ""
+                and not any(f in o for f in ("blob", "sticker", "voice_note"))
+                and line(b.get("ask"), 300) and type(b.get("answers")) is list and 2 <= len(b["answers"]) <= 10
+                and all(line(a, 100) for a in b["answers"]) and len(set(b["answers"])) == len(b["answers"])
+                and type(b.get("pick_many", False)) is bool)
+        return b if good else None
+
+    def may_have(poll, p):
+        return all(n < len(poll["answers"]) for n in p) and (poll.get("pick_many", False) or len(p) <= 1)
+
+    def note_of(body):
+        o = json.loads(body)
+        if ("ballot_choice" in o) == ("ballot_result" in o) or "edit_target_id" in o:
+            return None
+        kind = "ballot_choice" if "ballot_choice" in o else "ballot_result"
+        n = o[kind]
+        if not (type(n) is dict and whole(n.get("format")) and n["format"] == 1 and number(n.get("message_id"))
+                and time(n)):
+            return None
+        if kind == "ballot_choice":
+            return (kind, n) if key(n.get("asker_hex")) and distinct(n.get("picks")) else None
+        c = n.get("counted")
+        if not (type(c) is list and len(c) <= 200 and all(type(e) is list and len(e) == 2 for e in c)):
+            return None
+        people = all(key(e[0]) for e in c) and all(x[0] < y[0] for x, y in zip(c, c[1:]))
+        return (kind, n) if people and all(distinct(e[1]) and e[1] and e[1] == sorted(e[1]) for e in c) else None
+
+    def result(poll_body, asker, envelopes, removed, two):
+        poll, best, closes = poll_of(poll_body), {}, []
+        for e in envelopes:
+            note = note_of(e["body_json"])
+            if note is None or note[1]["message_id"] != MSG:
+                continue
+            kind, n = note
+            if kind == "ballot_choice" and n["asker_hex"] == KEY[asker] and may_have(poll, n["picks"]):
+                at = (n["at_ms"], e["id"], sorted(n["picks"]))
+                best[e["from"]] = max(best.get(e["from"], at), at)
+            if kind == "ballot_result" and e["from"] == KEY[asker] and all(
+                    may_have(poll, p) and (two is None or who in two) for who, p in n["counted"]):
+                closes.append((e["device"] in removed, n["at_ms"], dump(n["counted"]).encode(), n["counted"]))
+        if closes:
+            return {"closed": True, "counted": min(closes)[3]}
+        return {"closed": False, "counted": [[w, best[w][2]] for w in sorted(best) if best[w][2]]}
+
+    def text(b):
+        return ("\U0001F5F3 " + b["ask"] + "\n" + "".join(f"{i + 1}) {a}\n" for i, a in enumerate(b["answers"]))
+                + "\nVoting needs a newer version of the app.")
+
+    one = {"format": 1, "ask": "Where do we eat?", "answers": ["Noodles", "Rice", "Pizza"]}
+    many = {**one, "pick_many": True}
+    message = lambda b, **more: dump({"text": text(one), "p2p_only": True, "ballot": b, **more})
+    polls = [(n, message(b)) for n, b in [
+        ("one answer", one), ("several answers", many), ("pick_many is false", {**one, "pick_many": False}),
+        ("unknown field inside", {**one, "later": [1]}),
+        ("answers that differ in capitals", {**one, "answers": ["Pizza", "pizza"]}),
+        ("an accent as one character and as two", {**one, "answers": ["Caf\u00e9", "Cafe\u0301"]}),
+        ("longest", {**one, "ask": "\u179f" * 300, "answers": ["\u1780" * 100, "\U0001F35C" * 100]}),
+        ("format 2", {**one, "format": 2}), ("no format", {k: v for k, v in one.items() if k != "format"}),
+        ("format 1.0", {**one, "format": 1.0}),
+        ("question too long", {**one, "ask": "\u179f" * 301}), ("no question", {**one, "ask": ""}),
+        ("one answer only", {**one, "answers": ["Rice"]}),
+        ("eleven answers", {**one, "answers": [str(n) for n in range(11)]}),
+        ("answer too long", {**one, "answers": ["Rice", "x" * 101]}),
+        ("same answer twice", {**one, "answers": ["Rice", "Rice"]}),
+        ("space at the end", {**one, "answers": ["Rice", "Pizza "]}),
+        ("line break", {**one, "ask": "Where\ndo we eat?"}),
+        ("U+2028", {**one, "answers": ["Rice", "Piz\u2028za"]}),
+        ("pick_many is null", {**one, "pick_many": None}), ("pick_many is 1", {**one, "pick_many": 1}),
+        ("an answer is a number", {**one, "answers": ["Rice", 2]}), ("a string", "poll")]]
+    polls += [("as an answer", message(one, reply_to_id=5)),
+              ("empty text", dump({"text": "", "p2p_only": True, "ballot": one})),
+              ("no text", dump({"p2p_only": True, "ballot": one})),
+              ("with a sticker", message(one, sticker={}))]
+
+    def vote(picks, at=T0, **more):
+        return {"format": 1, "asker_hex": KEY["alice"], "message_id": MSG, "picks": picks, "at_ms": at, **more}
+
+    def close(counted, at=T0, **more):
+        return {"format": 1, "message_id": MSG, "counted": counted, "at_ms": at, **more}
+
+    note = lambda field, n, **more: dump({"p2p_only": True, field: n, **more})
+    V, C = "ballot_choice", "ballot_result"
+    a, b, c, d = (KEY[n] for n in ("alice", "bob", "chan", "dara"))
+    notes = [("vote", note(V, vote([1]))), ("vote taken back", note(V, vote([]))),
+             ("vote with a name beside it", note(V, vote([1]), sender_name="Bob")),
+             ("vote at the greatest time", note(V, vote([1], MAX_AT))),
+             ("vote after the greatest time", note(V, vote([1], MAX_AT + 1))),
+             ("vote at 0", note(V, vote([1], 0))), ("same pick twice", note(V, vote([1, 1]))),
+             ("pick 1.0", note(V, vote([1.0]))), ("pick 1e0", note(V, vote([1])).replace("[1]", "[1e0]")),
+             ("pick -1", note(V, vote([-1]))), ("picks is null", note(V, vote(None))),
+             ("at_ms as text", note(V, vote([1], str(T0)))),
+             ("key in capitals", note(V, vote([1], asker_hex=a.upper()))),
+             ("message_id as a number", note(V, vote([1], message_id=int(MSG)))),
+             ("message_id with a zero before it", note(V, vote([1], message_id="0" + MSG))),
+             ("vote in format 2", note(V, vote([1], format=2))),
+             ("close", note(C, close([[a, [0]], [b, [1]]]))), ("close without votes", note(C, close([]))),
+             ("close in format 2", note(C, close([], format=2))),
+             ("a person twice", note(C, close([[a, [0]], [a, [1]]]))),
+             ("people not in order", note(C, close([[b, [0]], [a, [1]]]))),
+             ("a person in capitals", note(C, close([[a.upper(), [0]]]))),
+             ("a person without a pick", note(C, close([[a, []]]))),
+             ("picks not in order", note(C, close([[a, [2, 0]]]))),
+             ("201 people", note(C, close([[f"{n:064x}", [0]] for n in range(201)]))),
+             ("vote and close in one note", dump({"p2p_only": True, V: vote([1]), C: close([])}))]
+
+    # Parts that JSON readers refuse or read differently. The field counts as absent, and the text stays.
+    odd = [("a number that is too large", "1e999"), ("half a surrogate pair", '"\\ud83c"'),
+           ("nested 128 deep with the field itself", "[" * 127 + "]" * 127)]
+    unreadable = []
+    for n, part in odd:
+        add = lambda body: body[:-2] + ',"later":' + part + "}}"
+        plain = lambda field, inner: dump({"text": "hello", "p2p_only": True, field: inner})
+        unreadable += [(f"poll: {n}", add(plain("ballot", one))), (f"vote: {n}", add(plain(V, vote([1])))),
+                       (f"close: {n}", add(plain(C, close([]))))]
+    # A vote beside a close that can't be read: two in one note, so neither counts.
+    unreadable.append(("vote beside an unreadable close",
+                       '{"text":"hello","p2p_only":true,"ballot_result":1e999,' + note(V, vote([1]))[len('{"p2p_only":true,'):]))
+
+    phone, laptop, tablet = "01" * 32, "02" * 32, "03" * 32
+
+    def case(name, poll, sent, removed=(), two=None):
+        envelopes = [{"id": f"{i:02x}" * 32, "from": who, "device": device, "body_json": body}
+                     for i, who, device, body in sent]
+        out = result(poll, "alice", envelopes, removed, two)
+        # In every order the same: from both ends, and from each place on.
+        for k in range(len(envelopes)):
+            for order in (envelopes[k:] + envelopes[:k], (envelopes[k:] + envelopes[:k])[::-1]):
+                assert result(poll, "alice", order, removed, two) == out
+        return {"name": name, "poll": poll, "asker_hex": a, "message_id": MSG, "two_people": two,
+                "removed_devices": list(removed), "envelopes": envelopes, **out}
+
+    p1, p2 = message(one), message(many)
+    open_set = [
+        (0x10, a, phone, note(V, vote([0], T0 + 1))),
+        (0x30, a, laptop, note(V, vote([1], T0 + 1))),       # same time: the greater envelope id
+        (0x20, b, "11" * 32, note(V, vote([2], T0 + 5))),
+        (0x40, b, "11" * 32, note(V, vote([3], T0 + 6))),     # no such answer: as if never sent
+        (0x41, b, "11" * 32, note(V, vote([0, 1], T0 + 7))),  # two picks where one is allowed
+        (0x42, b, "11" * 32, note(V, vote([0], T0 + 8, format=2))),
+        (0x50, c, "21" * 32, note(V, vote([1], T0 + 2))),
+        (0x51, c, "21" * 32, note(V, vote([], T0 + 9))),      # taken back
+        (0x60, d, "31" * 32, note(V, vote([0], T0 + 3))),
+        (0x61, d, "31" * 32, note(C, close([], T0 + 1)))]     # not the author
+    first = (0x70, a, phone, note(C, close([[a, [1]], [b, [2]]], T0 + 20)))
+    second = (0x71, a, laptop, note(C, close([[a, [1]], [b, [2]], [d, [0]]], T0 + 30)))
+    late = (0x72, b, "11" * 32, note(V, vote([0], T0 + 40)))
+    count = [
+        case("open", p1, open_set),
+        case("closed, with a late vote and a later close", p1, open_set + [first, second, late]),
+        case("the first close is from a device that was removed", p1, open_set + [first, second], [phone]),
+        case("that close was sent again from another device", p1,
+             open_set + [first, second, (0x73, a, tablet, first[3])], [phone]),
+        case("only a close from a device that was removed", p1, open_set + [first], [phone]),
+        case("two closes at one time", p1, [
+            (0x10, a, phone, note(C, close([[b, [1]]], T0))), (0x11, a, laptop, note(C, close([[b, [0]]], T0)))]),
+        case("a close that names someone unknown", p1, [(0x10, a, phone, note(C, close([["e" * 64, [2]]])))]),
+        case("the same in a 1:1 chat", p1, [
+            (0x10, a, phone, note(C, close([["e" * 64, [2]]]))), (0x20, b, "11" * 32, note(V, vote([0])))], two=[a, b]),
+        case("a close with a pick that can't be", p1, [
+            (0x10, a, phone, note(C, close([[b, [0, 1]]]))), (0x20, b, "11" * 32, note(V, vote([0])))]),
+        case("votes at the greatest time", p1, [
+            (0x20, b, "11" * 32, note(V, vote([0], MAX_AT))), (0x21, b, "11" * 32, note(V, vote([2], MAX_AT)))]),
+        case("several answers", p2, [
+            (0x10, a, phone, note(V, vote([2, 0]))), (0x20, b, "11" * 32, note(V, vote([1])))])]
+    return {
+        "text": text(one),
+        "polls": [{"name": n, "body_json": j, "valid": poll_of(j) is not None} for n, j in polls],
+        "notes": [{"name": n, "body_json": j, "valid": note_of(j) is not None} for n, j in notes],
+        "unreadable": [{"name": n, "body_json": j, "text": "hello"} for n, j in unreadable],
+        "count": count,
+    }
+
+
 # §7.4: own-device pins
 def own_pins_vectors(T0, a_root, a_sign, a_cert, b_root, b_sign, b_cert):
     """Notes from alice's device 1 to her device 2 (sign 04 x 32, enc 05 x 32), applied in order."""
@@ -1110,6 +1314,7 @@ def main():
             {"group_uid_hex": "33" * 32, "read_ms": T0}]}, separators=(",", ":"))},
         "group_approvals": group_approval_vectors(T0, a_root, a_sign),
         "group_key_proof": group_key_proof_vector(a_root, a_sign),
+        "ballots": ballot_vectors(T0),
         "own_pins": own_pins_vectors(T0, a_root, a_sign, a_cert, b_root, b_sign, b_cert),
         "mldsa": mldsa_vectors(T0, a_root, a_sign, a_cert, sig_input, rl_seed,
                                b"imcloud-relay-list-v1\0" + list_str.encode()),

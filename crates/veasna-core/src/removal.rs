@@ -73,8 +73,16 @@ impl Core {
                 self.queue_notice(&tx, &rev, root, &d.device_sign_pub, now_ms)?;
             }
         }
+        // Polls closed with it are closed once more from here (§4.9). Noted in the same step, so a
+        // restart in between doesn't lose them. The removal matters more than they do.
+        if let Err(e) = self.note_closes_again() {
+            tracing::warn!("noting polls to close again after a removal: {e}");
+        }
         tx.commit()?;
         let done = self.rekey_groups(now_ms)?;
+        if let Err(e) = self.send_closes_again(now_ms) {
+            tracing::debug!("closing polls again after a removal: {e}");
+        }
         // A device that gets the history later doesn't take these from the removed one (§7.2).
         // Once per removal: doing it again returns above.
         for root in &contacts {

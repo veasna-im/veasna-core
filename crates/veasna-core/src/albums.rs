@@ -90,6 +90,7 @@ mod tests {
             sender_name: String::new(),
             album_id: 0,
             sticker: None,
+            poll: None,
         }
     }
 

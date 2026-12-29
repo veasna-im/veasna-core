@@ -358,6 +358,27 @@ pub struct Body {
     /// (§4.7.1). Own notes only. Each one proves itself.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
     pub revocations_hex: Option<Vec<String>>,
+    /// A poll, on a `message` with the same words as `text` (§4.9).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ballot::read_ballot"
+    )]
+    pub ballot: Option<crate::ballot::Ballot>,
+    /// A vote in a poll (§4.9). Alone in a note.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ballot::read_choice"
+    )]
+    pub ballot_choice: Option<crate::ballot::BallotChoice>,
+    /// The author closes a poll (§4.9). Alone in a note.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::ballot::read_result"
+    )]
+    pub ballot_result: Option<crate::ballot::BallotResult>,
 }
 
 /// The longest text one message carries, in characters. A longer text goes as several messages
@@ -391,7 +412,35 @@ pub fn split_long(text: &str, max: usize) -> Vec<String> {
 impl Body {
     /// Reads a body leniently. Not a JSON object reads as empty.
     pub fn parse(json: &str) -> Self {
-        serde_json::from_str(json).unwrap_or_default()
+        let mut body: Self = serde_json::from_str(json).unwrap_or_default();
+        // What a poll or a note may have beside it counts as written, also when it reads as absent.
+        if body.ballot.is_some() || body.ballot_choice.is_some() || body.ballot_result.is_some() {
+            // Only the names: a value that can't be read counts too.
+            let fields: std::collections::BTreeMap<String, serde::de::IgnoredAny> =
+                serde_json::from_str(json).unwrap_or_default();
+            let has = |names: &[&str]| names.iter().any(|n| fields.contains_key(*n));
+            if body.text.as_deref().unwrap_or_default().is_empty() || has(&["blob", "sticker", "voice_note"])
+            {
+                body.ballot = None;
+            }
+            if has(&["edit_target_id"]) || (has(&["ballot_choice"]) && has(&["ballot_result"])) {
+                body.ballot_choice = None;
+                body.ballot_result = None;
+            }
+        }
+        body
+    }
+
+    /// A vote or a close of a poll (§4.9).
+    pub fn is_ballot_note(&self) -> bool {
+        self.ballot_choice.is_some() || self.ballot_result.is_some()
+    }
+
+    /// A poll, with the words that other apps show (§4.9).
+    pub fn poll(ballot: crate::ballot::Ballot, sender_name: Option<&str>) -> Self {
+        let mut b = Self::text(&ballot.text(), sender_name);
+        b.ballot = Some(ballot);
+        b
     }
 
     /// The compact JSON form.

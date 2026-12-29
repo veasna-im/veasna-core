@@ -21,7 +21,8 @@ pub struct SearchHit {
 }
 
 /// The newest messages that match. It reads every message, so it takes only what it compares, and
-/// opens the body only when there is a file in it.
+/// opens the body only when there is a file or a poll in it. A poll is found by its question and
+/// answers, not by the other words that apps without polls show.
 const FIND: &str = "
     SELECT m.id, coalesce(c.root, g.uid), coalesce(c.name, g.title), g.uid IS NOT NULL
     FROM messages m
@@ -29,6 +30,10 @@ const FIND: &str = "
     LEFT JOIN groups g ON g.uid = m.conv AND c.root IS NULL AND g.hidden = 0
     WHERE m.deleted = 0 AND (c.root IS NOT NULL OR g.uid IS NOT NULL)
       AND (instr(lower(m.text), ?1) > 0
+          AND (instr(m.body, '\"ballot\":') = 0
+            OR instr(lower(coalesce(json_extract(m.body, '$.ballot.ask'), '')), ?1) > 0
+            OR EXISTS (SELECT 1 FROM json_each(m.body, '$.ballot.answers') a
+                WHERE instr(lower(a.value), ?1) > 0))
         OR (instr(m.body, '\"file_name\"') > 0
           AND instr(lower(coalesce(json_extract(m.body, '$.blob.file_name'), '')), ?1) > 0))
     ORDER BY m.hlc_ms DESC, m.id DESC LIMIT ?2";
@@ -154,6 +159,30 @@ mod tests {
         // The words of the body around the text aren't the message.
         assert!(c.search("sender_name", 10).expect("search").is_empty());
         assert!(c.search("file_name", 10).expect("search").is_empty());
+    }
+
+    #[test]
+    fn a_poll_is_found_by_its_question_and_answers() {
+        let c = account();
+        let answers = ["Noodles", "Rice"].map(String::from);
+        let ballot = veasna_proto::ballot::Ballot::new("Where do we eat?", &answers, false).expect("poll");
+        put(&c, &TRIP, 1, &Body::poll(ballot, Some("Dara")));
+        put(&c, &TRIP, 2, &Body::text("ballot", None));
+        for words in ["we EAT", "noodles"] {
+            let hits = c.search(words, 10).expect("search");
+            assert_eq!(hits.len(), 1, "{words}");
+            assert_eq!(hits[0].message.text, "Where do we eat?");
+        }
+        let answers = [r#"The "Golden" Bowl"#, r"Rice\Soup"].map(String::from);
+        let ballot = veasna_proto::ballot::Ballot::new("And now?", &answers, false).expect("poll");
+        put(&c, &TRIP, 3, &Body::poll(ballot, None));
+        for words in [r#""golden""#, r#"the "gol"#, r"rice\s", "bowl"] {
+            let hits = c.search(words, 10).expect("search");
+            assert_eq!(hits.iter().map(|h| h.message.text.as_str()).collect::<Vec<_>>(), ["And now?"]);
+        }
+        assert!(c.search(r#"","#, 10).expect("search").is_empty(), "only what people wrote");
+        assert!(c.search("newer version", 10).expect("search").is_empty());
+        assert_eq!(c.search("ballot", 10).expect("search").len(), 1, "a message with that word");
     }
 
     #[test]

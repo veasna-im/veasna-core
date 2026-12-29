@@ -33,6 +33,7 @@ python3 test-vectors/vectors.py | diff - test-vectors/vectors.json && echo OK
 | `group_reads` | §7.2.2 (the body of a note) |
 | `group_approvals` | §7.2.3 (the body of a note: Alice's device 1 approves her device 2, whose sign seed is 04 × 32) |
 | `group_key_proof` | §7.2.1 (a list entry whose `key_proof` goes from Alice's device 1 to her device 2, with the group key it proves) |
+| `ballots` | §4.9 (the text other apps show; bodies of polls, votes and closes, valid and not; bodies with something unreadable in one of the fields, whose text stays; sets of envelopes with the counted result, the same in every order). No keys or signatures: the envelope ids are given |
 | `own_pins` | §7.4 (six own-device notes to a second device of Alice, applied in order: a delta, a snapshot with a tombstone, an `ask`, an item 11 minutes ahead, two items with one clock and different `dev`, and a note sealed by Bob; with the pins held at the end) |
 | `mldsa` | §2.4.1 (ML-DSA-65 keys, `pq_cert` v1/v2, `pq_device_claim`, `sender_pq_sig`, relay list `pq_sig`). `cryptography` signs with fresh randomness, so the records in `mldsa_records.json` were made by ImCloud's own code (deterministic signing); `vectors.py` rebuilds every signed byte from the spec and verifies each signature. |
 
