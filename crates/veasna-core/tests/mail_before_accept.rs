@@ -257,3 +257,103 @@ fn both_of_my_devices_end_up_with_it() {
         assert_eq!(late_messages(dev), 0);
     }
 }
+
+/// Everything `from` would push to `to` now, as one try that fails.
+fn fail(from: &mut Core, to: &Core, now: i64) -> Vec<Envelope> {
+    let mut tried = Vec::new();
+    for o in from.due(now).expect("due") {
+        if o.device_sign_pub == to.cert().device_sign_pub {
+            let ids: Vec<String> = o.envelopes.iter().map(|e| e.id.clone()).collect();
+            from.retry_later(&o.device_sign_pub, &ids, now).expect("later");
+            from.retry_rest_later(&o.device_sign_pub, now).expect("later");
+            tried.extend(o.envelopes);
+        }
+    }
+    tried
+}
+
+#[test]
+fn the_accept_goes_first_until_it_is_confirmed() {
+    let dir = tempfile::tempdir().expect("dir");
+    let file = dir.path().join("b.db").to_string_lossy().to_string();
+    let open = || veasna_core::Store::open(&file, &[7; 32]).expect("store");
+    let (mut alice, mut bob) = (new("Alice", T0), Core::create(open(), "Bob", T0).expect("bob"));
+    ask(&mut alice, &mut bob, T0);
+    bob.accept_contact(&alice.root(), T0 + 2).expect("accept");
+    let accept = fail(&mut bob, &alice, T0 + 3)[0].id.clone();
+    assert!(bob.due(T0 + 4).expect("due").is_empty(), "a failed try waits");
+
+    bob.close().expect("close");
+    let mut bob = Core::load(open()).expect("load");
+    for n in 0..3 {
+        let at = T0 + 4 + n * 2;
+        bob.send_text(&alice.root(), &format!("message {n}"), None, at).expect("send");
+        let tried = fail(&mut bob, &alice, at + 1);
+        assert_eq!(tried[0].id, accept, "it goes along with new mail");
+        assert_eq!(tried.len(), 2, "and what waits for its own next try doesn't");
+        assert!(bob.due(at + 1).expect("due").is_empty(), "one message, one try");
+    }
+
+    // More than one push can carry: one group, so nothing goes beside the accept.
+    for n in 0..600 {
+        bob.send_text(&alice.root(), "more", None, T0 + 100 + n).expect("send");
+    }
+    let due = bob.due(T0 + HOUR).expect("due");
+    assert_eq!(due.len(), 1);
+    assert_eq!((due[0].envelopes[0].id.as_str(), due[0].envelopes.len()), (accept.as_str(), 500));
+    let dev = alice.cert().device_sign_pub;
+    bob.delivered(&dev, std::slice::from_ref(&accept)).expect("confirmed");
+    assert_eq!(bob.due(T0 + HOUR).expect("due").len(), 2, "as always after that");
+}
+
+#[test]
+fn a_mailbox_holds_the_accept_first_and_no_push_overtakes_it() {
+    let (mut alice, mut bob) = (new("Alice", T0), new("Bob", T0));
+    let box_at_relay = veasna_proto::mailbox::MailboxAddr {
+        relay_url: "https://relay.example.org/".into(),
+        endpoint_id_hex: "ab".repeat(32),
+    };
+    alice.set_own_mailboxes(&[box_at_relay], T0).expect("mailbox");
+    meet(&mut alice, &mut bob, T0 + 1);
+    settle(&mut [&mut alice, &mut bob], T0 + MINUTE);
+    // Alice took Bob out of her contacts and asks once more, while he has something for her.
+    let t = T0 + HOUR;
+    bob.send_text(&alice.root(), "older", None, t).expect("send");
+    alice.block(&bob.root(), t).expect("block");
+    alice.unblock(&bob.root(), t + 1).expect("unblock");
+    ask(&mut alice, &mut bob, t + 2);
+    fail(&mut bob, &alice, t + 5);
+    let mail = bob.due_for_mailbox(t + 6).expect("mail").remove(0);
+    let accept = bob.due(t + 2 * HOUR).expect("due")[0].envelopes[0].id.clone();
+    assert_eq!(mail.envelopes[0].id, accept);
+    assert!(mail.envelopes.iter().any(|e| e.kind == "message"));
+
+    let ids: Vec<String> = mail.envelopes.iter().map(|e| e.id.clone()).collect();
+    bob.mailboxed(&alice.root(), &ids).expect("left there");
+    assert!(bob.due_for_mailbox(t + 7).expect("mail").is_empty(), "left there once");
+    bob.send_text(&alice.root(), "newer", None, t + 8).expect("send");
+    let due = bob.due(t + 9).expect("due");
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].envelopes[0].id, accept, "a push brings it along");
+
+    // A device that is gone for good isn't dialled more often than for other mail.
+    let mut at = t + 10;
+    for _ in 0..12 {
+        at += HOUR;
+        assert_eq!(fail(&mut bob, &alice, at)[0].id, accept);
+    }
+    assert!(bob.due(at + HOUR - 1).expect("due").is_empty(), "once an hour");
+    assert_eq!(bob.due(at + HOUR).expect("due").len(), 1);
+}
+
+#[test]
+fn a_file_waits_until_the_accept_is_confirmed() {
+    let (alice, mut bob) = accepted();
+    bob.send_file(&alice.root(), b"a file", "a.txt", "", T0 + 3).expect("send");
+    let tried = fail(&mut bob, &alice, T0 + 4);
+    assert!(tried.iter().all(|e| e.kind != "message"));
+    assert!(bob.due(T0 + 5).expect("due").is_empty(), "it doesn't start the push again at once");
+    let t = T0 + MINUTE;
+    assert!(post(&mut bob, &alice, t).iter().all(|e| e.kind != "message"));
+    assert_eq!(post(&mut bob, &alice, t + 1).iter().filter(|e| e.kind == "message").count(), 1);
+}

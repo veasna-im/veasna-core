@@ -1137,8 +1137,17 @@ impl Node {
             tracing::debug!("start_pushes: {} device(s) due", due.len());
         }
         for mut out in due {
+            // Until a device has our accept, everything goes in one push behind it (`Core::due`), and
+            // nothing goes beside that push.
+            let accept = self.core().unconfirmed_accept(&out.device_sign_pub, now_ms()).ok().flatten();
             {
                 let mut busy = self.in_flight.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(id) = &accept
+                    && (busy.contains(&(out.device_sign_pub, id.clone()))
+                        || !out.envelopes.iter().any(|e| e.id == *id))
+                {
+                    continue;
+                }
                 out.envelopes.retain(|e| !busy.contains(&(out.device_sign_pub, e.id.clone())));
                 if out.envelopes.is_empty() {
                     continue;
@@ -1177,7 +1186,11 @@ impl Node {
                         }
                         Err(e) => {
                             tracing::debug!("push to {}: {e}", hex::encode(out.device_sign_pub));
-                            let _ = core.retry_later(&out.device_sign_pub, &ids, now_ms());
+                            let now = now_ms();
+                            let _ = core.retry_later(&out.device_sign_pub, &ids, now);
+                            if accept.is_some() {
+                                let _ = core.retry_rest_later(&out.device_sign_pub, now);
+                            }
                             Vec::new()
                         }
                     }

@@ -786,10 +786,7 @@ impl Core {
             return Err(Error::NotAContact);
         }
         self.upsert_contact(root, None, ContactState::Approved, "", now_ms)?;
-        let body = Body::note(|b| {
-            b.contact_accept = Some(ContactAccept { certs_hex: vec![hex::encode(self.cert.to_bytes())] })
-        });
-        self.send(root, Kind::Edit, &body, false, now_ms)?;
+        self.send_accept(root, now_ms)?;
         self.welcome_notes(root, now_ms)?;
         Ok(())
     }
@@ -1382,8 +1379,8 @@ impl Core {
         let accept = Body::note(|b| {
             b.contact_accept = Some(ContactAccept { certs_hex: vec![hex::encode(self.cert.to_bytes())] })
         });
-        self.send(to, Kind::Edit, &accept, false, now_ms)?;
-        Ok(())
+        let env = self.send(to, Kind::Edit, &accept, false, now_ms)?;
+        self.store.set_meta(&format!("accept_out:{}", hex::encode(to)), env.id.as_bytes())
     }
 
     /// The conversation of a chat: a group's own id, or the DM conversation with a contact.
@@ -2155,24 +2152,37 @@ impl Core {
                 }
             }
         }
+        // Mail is fetched in the order it was left: an accept goes before everything else (§3.3).
+        for o in &mut out {
+            let newest = self.store.meta(&format!("accept_out:{}", hex::encode(o.root)))?;
+            o.envelopes.sort_by_key(|e| newest.as_deref() != Some(e.id.as_bytes()));
+        }
         Ok(out)
     }
 
     /// These envelopes wait in the contact's relay mailbox now: stop trying its devices directly.
     /// Relays never hold files, so a message whose file we hold stays queued for direct pushes
-    /// (never mailed again) until a push of it is acked, which brings the file across (§9.4).
+    /// (never mailed again) until a push of it is acked, which brings the file across (§9.4). An accept
+    /// stays queued in the same way: a push must not overtake it while it lies on the relay (§3.3).
     pub fn mailboxed(&mut self, root: &PublicKey, env_ids: &[String]) -> Result<()> {
-        let mut with_file = Vec::new();
+        // How a row stays queued (`mailed`): 1 with a file, 2 an accept, which is tried less often.
+        let mut stay = Vec::new();
         for id in env_ids {
             let blobs = self.blob_refs_of(id)?;
-            with_file.push(!blobs.is_empty() && blobs.iter().any(|s| self.has_blob(s)));
+            stay.push(if blobs.iter().any(|s| self.has_blob(s)) {
+                1
+            } else if self.is_accept(root, id)? {
+                2
+            } else {
+                0
+            });
         }
         let tx = self.store.db.unchecked_transaction()?;
-        for (id, file) in env_ids.iter().zip(with_file) {
-            if file {
+        for (id, stays) in env_ids.iter().zip(stay) {
+            if stays > 0 {
                 tx.execute(
-                    "UPDATE outbox SET mailed = 1 WHERE env_id = ?1 AND root = ?2",
-                    params![id, &root[..]],
+                    "UPDATE outbox SET mailed = ?3 WHERE env_id = ?1 AND root = ?2",
+                    params![id, &root[..], stays],
                 )?;
             } else {
                 tx.execute("DELETE FROM outbox WHERE env_id = ?1 AND root = ?2", params![id, &root[..]])?;
@@ -2227,10 +2237,51 @@ impl Core {
     // -----------------------------------------------------------------------------------------
     // Outbox
 
-    /// What is due now, grouped per device (at most `envelopes::MAX_PUSH` each).
+    /// What is due now, grouped per device (at most `envelopes::MAX_PUSH` each). A device that hasn't
+    /// confirmed our accept gets one group with the accept first, also when that waits for its next try:
+    /// until it has the accept, an older app throws the rest away and still confirms it (§3.3). Files
+    /// come after that, so a long transfer doesn't hold up the confirmation.
     /// Only reads: what is too old is left out here and deleted by [`Core::expire_outbox`].
     pub fn due(&self, now_ms: i64) -> Result<Vec<Outgoing>> {
-        self.outgoing("o.next_at_ms <= ?1 AND o.expires_at_ms >= ?1", now_ms)
+        let mut out = self.outgoing("o.next_at_ms <= ?1 AND o.expires_at_ms >= ?1", now_ms)?;
+        for (device, accept) in self.unconfirmed_accepts(now_ms)? {
+            let mut seen = false;
+            out.retain(|o| o.device_sign_pub != device || !std::mem::replace(&mut seen, true));
+            let Some(o) = out.iter_mut().find(|o| o.device_sign_pub == device) else { continue };
+            let mut group = vec![accept];
+            for e in std::mem::take(&mut o.envelopes) {
+                if e.id != group[0].id && self.blobs_of(std::slice::from_ref(&e))?.is_empty() {
+                    group.push(e);
+                }
+            }
+            group.truncate(veasna_proto::frames::MAX_PUSH_ENVELOPES);
+            o.envelopes = group;
+        }
+        Ok(out)
+    }
+
+    /// The accept each device hasn't confirmed yet.
+    fn unconfirmed_accepts(&self, now_ms: i64) -> Result<Vec<(PublicKey, Envelope)>> {
+        let mut st = self.store.db.prepare(
+            "SELECT o.device_sign, e.json FROM outbox o JOIN envelopes e ON e.env_id = o.env_id
+             JOIN meta m ON m.k = 'accept_out:' || lower(hex(o.root)) AND CAST(m.v AS TEXT) = o.env_id
+             WHERE o.expires_at_ms >= ?1",
+        )?;
+        let rows: Vec<(Vec<u8>, String)> = st
+            .query_map(params![now_ms], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<std::result::Result<_, _>>()?;
+        rows.into_iter().map(|(device, json)| Ok((key32(&device)?, Envelope::from_json(&json)?))).collect()
+    }
+
+    /// The id of the accept that `device` hasn't confirmed yet, if there is one.
+    pub(crate) fn unconfirmed_accept(&self, device: &PublicKey, now_ms: i64) -> Result<Option<String>> {
+        Ok(self.unconfirmed_accepts(now_ms)?.into_iter().find(|(d, _)| d == device).map(|(_, e)| e.id))
+    }
+
+    /// This envelope is our newest accept to `root`.
+    fn is_accept(&self, root: &PublicKey, env_id: &str) -> Result<bool> {
+        let newest = self.store.meta(&format!("accept_out:{}", hex::encode(root)))?;
+        Ok(newest.as_deref() == Some(env_id.as_bytes()))
     }
 
     /// Everything still waiting to go out, due or not, grouped like [`Core::due`]. Only reads.
@@ -2318,7 +2369,8 @@ impl Core {
             .map(|peer| Event::MessageUpdated { contact_hex: hex::encode(peer), env_id: env_id.to_string() }))
     }
 
-    /// Delivery to a device failed: try again later, backing off from 5 s up to 1 h.
+    /// Delivery to a device failed: try again later, backing off from 5 s up to 1 h, or up to
+    /// 10 minutes for a message in their mailbox that waits for its file to go across.
     pub fn retry_later(&mut self, device_sign: &PublicKey, env_ids: &[String], now_ms: i64) -> Result<()> {
         let tx = self.store.db.unchecked_transaction()?;
         for id in env_ids {
@@ -2332,6 +2384,20 @@ impl Core {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// A push with our accept failed: what is due for the device behind it waits for a next try as well,
+    /// or it would start the same push again at once.
+    pub fn retry_rest_later(&mut self, device_sign: &PublicKey, now_ms: i64) -> Result<()> {
+        let ids: Vec<String> = {
+            let mut st = self
+                .store
+                .db
+                .prepare("SELECT env_id FROM outbox WHERE device_sign = ?1 AND next_at_ms <= ?2")?;
+            let rows = st.query_map(params![&device_sign[..], now_ms], |r| r.get(0))?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        self.retry_later(device_sign, &ids, now_ms)
     }
 
     /// Makes everything waiting for a device due now (it just came online).
