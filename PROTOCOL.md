@@ -2159,8 +2159,9 @@ Every device holds the root seed, so a device the others don't know yet (one jus
 the 24 words) can still open it. Vector: `keys.alice.account_sync_x25519_pub`.
 
 **Sending.** A device sends a snapshot of the approved and blocked people and its open requests
-when one of them changes, and again when the set of own devices changes (so a new device gets
-one sealed to it). It goes directly to the other devices and to the own relay mailbox.
+when one of them changes, and again when there is a new own device (so it gets one sealed to
+it). A device that is gone causes none. It goes directly to the other devices and to the own relay mailbox. Taking a snapshot
+never replaces one that the device still has to send for such a change, and otherwise causes none.
 
 **Taking.** A receiver accepts a snapshot only when it was signed by a device of its own root. Per
 person, the newer `updated_ms` wins. An entry dated more than 10 minutes ahead is ignored.

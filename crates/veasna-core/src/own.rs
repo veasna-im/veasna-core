@@ -361,11 +361,13 @@ impl Core {
         Ok(snap)
     }
 
-    /// What the last snapshot covered: the newest contact change and the own devices.
+    /// What the last snapshot covered: the people on it, when each was changed, and the own devices. Not
+    /// only the newest change: an entry from a device whose clock is ahead would hide a later one here.
     fn sync_fingerprint(&self, now_ms: i64) -> Result<String> {
-        let newest: i64 = self.store.db.query_row(
-            "SELECT max((SELECT coalesce(max(sync_ms), 0) FROM contacts),
-                        (SELECT coalesce(max(at_ms), 0) FROM unblocked))",
+        let people: String = self.store.db.query_row(
+            "SELECT (SELECT count(*) || '+' || coalesce(sum(sync_ms), 0) FROM contacts
+                     WHERE state IN ('approved', 'blocked', 'requested_out'))
+                 || '+' || (SELECT count(*) || '+' || coalesce(sum(at_ms), 0) FROM unblocked)",
             [],
             |r| r.get(0),
         )?;
@@ -375,7 +377,17 @@ impl Core {
             .map(|c| hex::encode(&c.device_sign_pub[..8]))
             .collect();
         devs.sort();
-        Ok(format!("{newest}:{}", devs.join(",")))
+        Ok(format!("{people}:{}", devs.join(",")))
+    }
+
+    /// Whether [`Core::sync_contacts`] still has a change of ours to send, or a new device to send it
+    /// to. A device with nothing on its snapshot owes none.
+    fn owes_snapshot(&self, now_ms: i64) -> Result<bool> {
+        if !has_news(self.store.meta(META_SYNC_FP)?.as_deref(), &self.sync_fingerprint(now_ms)?) {
+            return Ok(false);
+        }
+        let snap = self.contact_snapshot(now_ms)?;
+        Ok(!snap.entries.is_empty() || !snap.muted.is_empty())
     }
 
     /// Sends the contact snapshot to our own devices when a contact changed or a device joined
@@ -394,7 +406,12 @@ impl Core {
             .meta(META_SYNC_MUTE)?
             .and_then(|v| String::from_utf8(v).ok()?.parse().ok())
             .unwrap_or(0);
-        if self.store.meta(META_SYNC_FP)?.as_deref() == Some(fp.as_bytes()) && mute <= mute_sent {
+        let covered = self.store.meta(META_SYNC_FP)?;
+        if !has_news(covered.as_deref(), &fp) && mute <= mute_sent {
+            // A device that is gone is noted without sending, so it counts as new if it comes back.
+            if covered.as_deref() != Some(fp.as_bytes()) {
+                self.store.set_meta(META_SYNC_FP, fp.as_bytes())?;
+            }
             return Ok(false);
         }
         let snap = self.contact_snapshot(now_ms)?;
@@ -418,6 +435,7 @@ impl Core {
     ) -> Result<bool> {
         use crate::ContactState as S;
         let me = self.root();
+        let owed = self.owes_snapshot(now_ms)?;
         let mut changed = false;
         for e in &snap.entries {
             if e.updated_ms > now_ms + MAX_AHEAD_MS {
@@ -484,9 +502,12 @@ impl Core {
                 params![&root[..], e.updated_ms],
             )?;
         }
-        // What we just took needs no snapshot of ours.
-        let fp = self.sync_fingerprint(now_ms)?;
-        self.store.set_meta(META_SYNC_FP, fp.as_bytes())?;
+        // What we just took needs no snapshot of ours. One we owed before still goes, once: the sender may
+        // be a new device that has nothing yet.
+        if !owed {
+            let fp = self.sync_fingerprint(now_ms)?;
+            self.store.set_meta(META_SYNC_FP, fp.as_bytes())?;
+        }
         Ok(changed)
     }
 
@@ -523,8 +544,9 @@ impl Core {
             return Ok(Event::RelayAdminInvited);
         }
         if let Some(snap) = &body.p2p_sync {
-            let muted = self.take_mutes(&snap.muted, now_ms)?;
+            // The contacts first: mutes taken from this snapshot are none that we owe.
             let changed = self.take_contact_snapshot(snap, now_ms)?;
+            let muted = self.take_mutes(&snap.muted, now_ms)?;
             let on_it = snap.entries.iter().filter(|e| e.approved && !e.blocked);
             let on_it = on_it.filter_map(|e| key32(&hex::decode(&e.root_hex).ok()?).ok()).collect();
             self.contacts_came(&on_it, !snap.entries.is_empty(), now_ms)?;
@@ -544,10 +566,53 @@ impl Core {
     }
 }
 
+/// Whether the fingerprint `now` has something that `covered`, the one of the last snapshot, hasn't: a
+/// person who changed, or a device. A device that is gone is no news: nobody needs a snapshot for that.
+/// One kept by an older version has another form for the people, so it counts as news once.
+fn has_news(covered: Option<&[u8]>, now: &str) -> bool {
+    let covered = covered.and_then(|c| std::str::from_utf8(c).ok()).and_then(|c| c.split_once(':'));
+    let (Some((old_people, old_devs)), Some((people, devs))) = (covered, now.split_once(':')) else {
+        return true;
+    };
+    people != old_people || devs.split(',').any(|d| !d.is_empty() && old_devs.split(',').all(|old| old != d))
+}
+
 #[cfg(test)]
 mod tests {
+    use super::META_SYNC_FP;
     use crate::{ContactState, Core, Store};
     use veasna_proto::body::{P2pSync, P2pSyncEntry};
+
+    #[test]
+    fn only_a_changed_person_or_a_new_device_makes_a_snapshot_owed() {
+        let t0 = 1_767_225_600_000;
+        let store = || Store::open(":memory:", &[1; 32]).expect("store");
+        let mut a = Core::create(store(), "Alice", t0).expect("a");
+        let bob = Core::create(store(), "Bob", t0).expect("bob");
+        a.block(&bob.root(), t0 + 10).expect("block");
+        assert!(a.sync_contacts(t0 + 20).expect("contacts"));
+        let fp = a.sync_fingerprint(t0 + 20).expect("fingerprint");
+        let (people, devs) = fp.split_once(':').expect("two parts");
+        let covered = |a: &Core| a.store.meta(META_SYNC_FP).expect("meta");
+        assert_eq!(covered(&a).as_deref(), Some(fp.as_bytes()));
+
+        // One device fewer than the last snapshot covered: noted, and nothing sent.
+        let with_another = format!("{people}:{devs},ffffffffffffffff");
+        a.store.set_meta(META_SYNC_FP, with_another.as_bytes()).expect("meta");
+        assert!(!a.owes_snapshot(t0 + 30).expect("owes"));
+        assert!(!a.sync_contacts(t0 + 30).expect("contacts"));
+        assert_eq!(covered(&a).as_deref(), Some(fp.as_bytes()));
+
+        // This device wasn't covered, the person wasn't, or an older version wrote the note: once each,
+        // also when a snapshot is taken first.
+        let older = format!("{}:{devs}", t0 + 10);
+        for note in [format!("{people}:ffffffffffffffff"), format!("0+0+0+0:{devs}"), older] {
+            a.store.set_meta(META_SYNC_FP, note.as_bytes()).expect("meta");
+            a.take_contact_snapshot(&P2pSync::default(), t0 + 40).expect("take");
+            assert!(a.sync_contacts(t0 + 50).expect("contacts"), "{note}");
+            assert!(!a.sync_contacts(t0 + 60).expect("contacts"), "{note}");
+        }
+    }
 
     #[test]
     fn an_older_block_does_not_undo_an_unblock() {
