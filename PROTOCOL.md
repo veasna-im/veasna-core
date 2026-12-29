@@ -731,6 +731,14 @@ time. It never goes again while the last copy is still waiting to leave. A recei
 a pending request from that root keeps it and does not ask its user again. This cannot loop: a
 repeated request is answered at most with one `contact_accept`, and an accept is never answered.
 
+**Mail before the accept.** What someone sends right after accepting can arrive before the
+`contact_accept` itself. While its request to someone is open, a device SHOULD keep what that person
+sends, neither show nor answer it, and process it with all checks when the accept arrives. It MUST
+limit this in number, size and age (30 days at most), and drop it when the person is blocked or the
+request is gone. It MUST NOT do this for anyone it did not ask, except as §7.1 says for a new device.
+A sender SHOULD put its accept first, and until a device has confirmed that accept, send that device
+nothing outside a push that starts with it.
+
 ### 3.6 The Add box
 
 Apps read every pasted or scanned link in one place, by its prefix (case of the scheme ignored,
@@ -1823,7 +1831,8 @@ blob × n, blobs_done                     →     (only if the dialer did not se
   and the envelopes are sealed to its account, so nothing leaks if it then refuses. This makes a
   text message one round trip.
 - **Receiver:** reads `hello`, answers `hello_ok` or `refused`, reads `push`, always answers
-  `need` (possibly empty), reads blob frames until `blobs_done`, then answers `ack`.
+  `need` (possibly empty), reads blob frames until `blobs_done`, then answers `ack`. The one
+  exception is a push before the accept, below.
 - **`need`:** a receiver asks for at most 4096 blobs (the parts of big files, §5.3); a sender
   sends at most what was asked, in the order asked. Lite builds before §5.3 asked for at most 64.
 - **Slow links:** a blob frame of a 32 MiB part takes about 18 minutes at 30 KB/s. A reader gives up
@@ -1832,6 +1841,9 @@ blob × n, blobs_done                     →     (only if the dialer did not se
 - **The `ack` comes last:** the receiver sends it only after `blobs_done`, so a dialer that gets
   `ack` knows every blob asked for arrived. A dialer that loses the stream before `ack` tries the
   same push again later.
+- **Before the accept:** a receiver that can't keep all of a push from someone it asked (§3.3), or
+  that would need a file for it, ends the stream after `push`, with neither `need` nor `ack`. To the
+  dialer that is a lost stream.
 
 **Fields.** Unknown fields MUST be ignored. Optional fields are left out when empty.
 
@@ -2945,6 +2957,7 @@ HLC (§4.1) keeps a device's own envelopes in order even when its clock steps ba
 
 | Date | Change |
 |---|---|
+| 2026-12-29 | §3.3 and §6.2: mail that comes before a `contact_accept` waits for it, and a sender puts its accept first. No format change. |
 | 2026-12-29 | §4.5: edits, deletes and reactions count in any order. §7.1: a newly linked device keeps mail that comes before its contacts. No format change. |
 | 2026-12-27 | §4.7.1: a device linked after a removal hears of it. Each device tells every other own device the revocations it holds (own-device note, new optional field `revocations_hex`), and every device of a contact or group member its account's own ones, each once (§4.8.6 entries: new optional field `revocations_hex`). The receiver verifies each one. Optional fields; no version bump. |
 | 2026-12-27 | §7.2: history from an own device is judged by the time it was signed, so messages stay good after their certificate ends or their device is removed; refused envelopes are remembered. §2.3 points there. No format change. |
