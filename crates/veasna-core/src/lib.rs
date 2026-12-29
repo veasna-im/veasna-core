@@ -8,6 +8,9 @@
 //! Time is always passed in (`now_ms`), so the engine is deterministic under test.
 
 pub mod albums;
+mod before_contact;
+mod changes;
+mod drafts;
 mod endorse;
 mod error;
 pub mod files;
@@ -46,6 +49,7 @@ pub use group_admin::GroupInviteView;
 pub use groups::{Group, GroupMember};
 pub use pq::PqStatus;
 
+pub use before_contact::Late;
 pub use endorse::{EndorseState, Received};
 pub use error::{Error, Result};
 pub use own::OwnDevice;
@@ -325,6 +329,9 @@ pub struct Core {
     name: String,
     /// This device's ML-DSA key (§2.4.1): it signs every envelope.
     pq_sign: veasna_proto::mldsa::MlDsaKey,
+    /// Kept messages that have gone into their chats since the app last asked. They stay here until
+    /// it collects them with [`Core::take_late`].
+    late: Vec<Late>,
 }
 
 fn key32(v: &[u8]) -> Result<[u8; 32]> {
@@ -352,7 +359,9 @@ impl Core {
     pub fn restore(store: Store, phrase: &str, name: &str, now_ms: i64) -> Result<Self> {
         check_own_name(name, None)?;
         let seed = phrase_to_seed(phrase)?;
-        Self::init(store, RootKey::from_seed(&seed), name, now_ms)
+        let core = Self::init(store, RootKey::from_seed(&seed), name, now_ms)?;
+        core.store.set_meta("linked_at", &now_ms.to_be_bytes())?;
+        Ok(core)
     }
 
     fn init(store: Store, root: RootKey, name: &str, now_ms: i64) -> Result<Self> {
@@ -416,7 +425,7 @@ impl Core {
         store.set_meta("name", name.as_bytes())?;
         tx.commit()?;
         let pq_sign = veasna_proto::mldsa::MlDsaKey::device(&dev);
-        let core = Self { store, root, dev, cert, name: name.into(), pq_sign };
+        let core = Self { store, root, dev, cert, name: name.into(), pq_sign, late: Vec::new() };
         core.store_cert(&core.cert)?;
         core.pin_own_pq_root()?;
         Ok(core)
@@ -433,7 +442,7 @@ impl Core {
         let cert = DeviceCert::parse(&get("cert")?)?;
         let name = String::from_utf8(get("name")?).unwrap_or_default();
         let pq_sign = veasna_proto::mldsa::MlDsaKey::device(&dev);
-        let core = Self { store, root, dev, cert, name, pq_sign };
+        let core = Self { store, root, dev, cert, name, pq_sign, late: Vec::new() };
         core.pin_own_pq_root()?;
         Ok(core)
     }
@@ -900,7 +909,7 @@ impl Core {
         }
         tx.commit()?;
         if chat_item {
-            self.apply(&me, &conv, &env, body, true)?;
+            self.apply(&me, &conv, &env, body, true, now_ms)?;
         }
         Ok(env)
     }
@@ -1102,7 +1111,15 @@ impl Core {
                 return Err(Error::NotAllowed);
             }
             let out = if let Some(ev) = &body.group_event {
-                self.take_group_event(&opened, ev, now_ms)?
+                match self.take_group_event(&opened, ev, now_ms) {
+                    Err(Error::NotAllowed)
+                        if self.contact_state(&sender)?.is_none()
+                            && self.keep_until_list(env, &dm_conv_uid(&me, &sender), &sender, now_ms)? =>
+                    {
+                        return Ok(Event::Ignored);
+                    }
+                    r => r?,
+                }
             } else if let Some(d) = &body.group_devices {
                 self.take_group_devices(&opened, d, now_ms)?
             } else if let Some(r) = &body.group_removed {
@@ -1129,8 +1146,14 @@ impl Core {
         }
         // Which conversation partner this is about.
         let peer = if sender == me {
-            let known = self.peer_of_conv(&opened.conv_uid)?;
-            known.ok_or(Error::NotAllowed)?
+            match self.peer_of_conv(&opened.conv_uid)? {
+                Some(p) => p,
+                // Written to a contact this device doesn't have yet. History comes again (§7.2).
+                None if !history && self.keep_until_list(env, &opened.conv_uid, &me, now_ms)? => {
+                    return Ok(Event::Ignored);
+                }
+                None => return Err(Error::NotAllowed),
+            }
         } else {
             if opened.conv_uid != dm_conv_uid(&me, &sender) {
                 return Err(Error::NotAllowed);
@@ -1152,6 +1175,10 @@ impl Core {
                         && body.contact_accept.is_some()
                         && state == Some(ContactState::RequestedOut);
                     if !request && !accept {
+                        // Perhaps a contact, and our contact list is still on its way (§7.1).
+                        if !history && self.keep_until_list(env, &opened.conv_uid, &sender, now_ms)? {
+                            return Ok(Event::Ignored);
+                        }
                         return Err(Error::NotAllowed);
                     }
                 }
@@ -1310,7 +1337,7 @@ impl Core {
             }
             return Ok(Event::Ignored);
         }
-        self.apply(&sender, &opened.conv_uid, env, &body, sender == me)
+        self.apply(&sender, &opened.conv_uid, env, &body, sender == me, now_ms)
     }
 
     /// Tells a contact which of its messages reached this device (PROTOCOL §4.5 `delivery_report`),
@@ -1389,6 +1416,7 @@ impl Core {
         env: &Envelope,
         body: &Body,
         outgoing: bool,
+        now_ms: i64,
     ) -> Result<Event> {
         let contact_hex = match self.peer_of_conv(conv)? {
             Some(p) => hex::encode(p),
@@ -1405,48 +1433,18 @@ impl Core {
                 if n == 0 {
                     return Ok(Event::Duplicate);
                 }
-                Ok(Event::MessageAdded { contact_hex, message_id: self.store.db.last_insert_rowid() })
+                let message_id = self.store.db.last_insert_rowid();
+                if self.apply_early(sender, conv, env, now_ms)? {
+                    // Deleted before it came: nothing to notify about.
+                    return Ok(Event::MessageUpdated { contact_hex, env_id: env.id.clone() });
+                }
+                Ok(Event::MessageAdded { contact_hex, message_id })
             }
             Kind::Edit | Kind::Delete | Kind::Reaction => {
-                let target = match kind {
-                    Kind::Edit => body.edit_target_id.clone(),
-                    Kind::Delete => body.delete_target_id.clone(),
-                    _ => body.reaction_target_id.clone(),
-                }
-                .ok_or(Error::Invalid("no target"))?;
-                let Some(target) = self.resolve_target(conv, sender, &target)? else {
-                    return Ok(Event::Ignored);
-                };
-                let n = match kind {
-                    // Only the author may edit or delete.
-                    Kind::Edit => self.store.db.execute(
-                        "UPDATE messages SET text = ?3, edited = 1 WHERE env_id = ?1 AND sender_root = ?2 AND deleted = 0",
-                        params![target, &sender[..], body.text.clone().unwrap_or_default()],
-                    )?,
-                    Kind::Delete => self.store.db.execute(
-                        "UPDATE messages SET text = '', deleted = 1 WHERE env_id = ?1 AND sender_root = ?2",
-                        params![target, &sender[..]],
-                    )?,
-                    _ => {
-                        let emoji = body.reaction_emoji.clone().unwrap_or_default();
-                        if emoji.is_empty() {
-                            self.store.db.execute(
-                                "DELETE FROM reactions WHERE target_env_id = ?1 AND sender_root = ?2 AND hlc_ms <= ?3",
-                                params![target, &sender[..], env.hlc_ms],
-                            )?
-                        } else {
-                            self.store.db.execute(
-                                "INSERT INTO reactions (target_env_id, sender_root, emoji, hlc_ms) VALUES (?1, ?2, ?3, ?4)
-                                 ON CONFLICT(target_env_id, sender_root) DO UPDATE SET emoji = ?3, hlc_ms = ?4 WHERE ?4 > reactions.hlc_ms",
-                                params![target, &sender[..], emoji, env.hlc_ms],
-                            )?
-                        }
-                    }
-                };
-                if n == 0 {
-                    return Ok(Event::Ignored);
-                }
-                Ok(Event::MessageUpdated { contact_hex, env_id: target })
+                Ok(match self.take_change(sender, conv, env, body, now_ms)? {
+                    Some(env_id) => Event::MessageUpdated { contact_hex, env_id },
+                    None => Event::Ignored,
+                })
             }
             _ => Ok(Event::Ignored),
         }
@@ -1528,8 +1526,10 @@ impl Core {
     }
 
     fn with_reactions(&self, mut m: Message) -> Result<Message> {
-        let mut st =
-            self.store.db.prepare("SELECT emoji, sender_root FROM reactions WHERE target_env_id = ?1")?;
+        let mut st = self
+            .store
+            .db
+            .prepare("SELECT emoji, sender_root FROM reactions WHERE target_env_id = ?1 AND emoji != ''")?;
         m.reactions = st
             .query_map(params![m.env_id], |r| {
                 Ok((r.get::<_, String>(0)?, hex::encode(r.get::<_, Vec<u8>>(1)?)))

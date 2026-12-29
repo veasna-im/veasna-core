@@ -1284,6 +1284,20 @@ impl Messenger {
         Ok(())
     }
 
+    /// Text typed in a chat but not sent, kept on this device only; empty if there is none.
+    pub async fn draft(&self, chat_hex: String) -> Res<String> {
+        let node = self.node().await?;
+        let chat = root_of(&chat_hex)?;
+        node.core().draft(&chat).map_err(plain)
+    }
+
+    /// Keeps what is typed in a chat; empty removes it.
+    pub async fn set_draft(&self, chat_hex: String, text: String) -> Res<()> {
+        let node = self.node().await?;
+        let chat = root_of(&chat_hex)?;
+        node.core().set_draft(&chat, &text).map_err(plain)
+    }
+
     /// What a notification for this message says. `with_text`: the person allowed message text.
     /// `None` when there is nothing to tell (our own message, a deleted one, not a contact, a
     /// muted chat).

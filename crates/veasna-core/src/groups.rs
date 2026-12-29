@@ -910,7 +910,7 @@ impl Core {
         }
         self.queue(&env, uid, &devices, now_ms)?;
         if chat_item {
-            self.apply(&me, uid, &env, &body, true)?;
+            self.apply(&me, uid, &env, &body, true, now_ms)?;
         }
         Ok(env)
     }
@@ -1162,7 +1162,7 @@ impl Core {
             return Ok(Event::Ignored);
         }
         let me = self.root();
-        self.apply(&sender, &uid, env, &body, sender == me)
+        self.apply(&sender, &uid, env, &body, sender == me, now_ms)
     }
 
     fn keep_waiting(&mut self, env: &Envelope, uid: &[u8; 32], epoch: u64, now_ms: i64) -> Result<()> {

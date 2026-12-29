@@ -381,6 +381,8 @@ impl Core {
     /// Sends the contact snapshot to our own devices when a contact changed or a device joined
     /// since the last one. Returns true when one was sent.
     pub fn sync_contacts(&mut self, now_ms: i64) -> Result<bool> {
+        self.tidy_waiting(now_ms)?;
+        self.tidy_early(now_ms)?;
         let fp = self.sync_fingerprint(now_ms)?;
         // Mutes count only when changed here (§7.1.2): one taken from another device sends nothing
         // back. Kept apart from the fingerprint, which taking a snapshot resets.
@@ -521,7 +523,11 @@ impl Core {
         }
         if let Some(snap) = &body.p2p_sync {
             let muted = self.take_mutes(&snap.muted, now_ms)?;
-            if self.take_contact_snapshot(snap, now_ms)? || muted {
+            let changed = self.take_contact_snapshot(snap, now_ms)?;
+            let on_it = snap.entries.iter().filter(|e| e.approved && !e.blocked);
+            let on_it = on_it.filter_map(|e| key32(&hex::decode(&e.root_hex).ok()?).ok()).collect();
+            self.contacts_came(&on_it, !snap.entries.is_empty(), now_ms)?;
+            if changed || muted {
                 return Ok(Event::ContactsChanged);
             }
         }

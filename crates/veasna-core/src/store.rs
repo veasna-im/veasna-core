@@ -340,6 +340,30 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (device, root, revoked)
     );
     "#,
+    // 25: edits, deletes and reactions that came before their message (§4.5), and when the shown
+    // edit was signed (`edited_by`: its envelope), so an older one can't replace it.
+    r#"
+    CREATE TABLE early_changes (
+        env_id TEXT PRIMARY KEY, conv BLOB NOT NULL, target TEXT NOT NULL, sender BLOB NOT NULL,
+        kind INTEGER NOT NULL, hlc_ms INTEGER NOT NULL, value TEXT NOT NULL,
+        bytes INTEGER NOT NULL, stored_ms INTEGER NOT NULL
+    );
+    CREATE INDEX early_changes_target ON early_changes(conv, target);
+    ALTER TABLE messages ADD COLUMN edited_ms INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE messages ADD COLUMN edited_by TEXT NOT NULL DEFAULT '';
+    "#,
+    // 26: mail that came before its contact did (§7.1), by the conversation it waits for.
+    r#"
+    CREATE TABLE contact_waiting (
+        env_id TEXT PRIMARY KEY, conv BLOB NOT NULL, sender BLOB NOT NULL, hlc_ms INTEGER NOT NULL,
+        json TEXT NOT NULL, bytes INTEGER NOT NULL, stored_ms INTEGER NOT NULL
+    );
+    CREATE INDEX contact_waiting_conv ON contact_waiting(conv);
+    "#,
+    // 27: text typed but not sent, by chat (a contact's root or a group's id). Never sent anywhere.
+    r#"
+    CREATE TABLE drafts (chat BLOB PRIMARY KEY, text TEXT NOT NULL);
+    "#,
 ];
 
 /// An open store.
