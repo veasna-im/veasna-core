@@ -702,6 +702,16 @@ def group_admin_vectors():
     }
 
 
+# §7.2.3: which own devices get groups
+def group_approval_vectors(T0, a_root, a_sign):
+    """A note in which alice's device 1 approves her device 2 (sign seed 04 x 32)."""
+    device, by = ed_pub(b"\x04" * 32), ed_pub(a_sign)
+    sig = ed_sign(a_sign, b"veasna-group-approval-v1\0" + ed_pub(a_root) + device + by + be8(T0) + b"\0")
+    return {"body_json": json.dumps({"p2p_only": True, "group_approvals": [
+        {"device_hex": device.hex(), "by_hex": by.hex(), "at_ms": T0, "sig_hex": sig.hex()}]},
+        separators=(",", ":"))}
+
+
 # §7.4: own-device pins
 def own_pins_vectors(T0, a_root, a_sign, a_cert, b_root, b_sign, b_cert):
     """Notes from alice's device 1 to her device 2 (sign 04 x 32, enc 05 x 32), applied in order."""
@@ -1071,6 +1081,11 @@ def main():
             "ack_1": json_frame({"t": "ack", "accepted": 1}).hex(),
             "need": json_frame({"t": "need", "blobs": [H(empty).hex()]}).hex(),
             "blob_empty_file": blob_frame(empty).hex(),
+            "sync_offer_groups": json_frame({"t": "sync_offer", "chats": [], "groups": {"v": 1}}).hex(),
+            "sync_offer_group_list": json_frame({"t": "sync_offer", "chats": [], "groups": {"v": 1, "list": [{
+                "group_uid_hex": "33" * 32, "epoch": 3, "keys": [[2, 3]], "ids": ["44" * 32],
+                "hlcs": [1767225600000], "skip": ["55" * 32], "from_ms": 1767225500000,
+                "read_ms": 1767225600000}]}}).hex(),
         },
         "media_preview": media_preview_vectors(),
         "sticker": sticker_vectors(),
@@ -1082,6 +1097,9 @@ def main():
         "cert_announcement": cert_announcement(A, a_cert, T0),
         "link": link_vectors(),
         "quick_drop": quick_drop_vectors(T0, a_sign, a_enc, a_cert, b_sign, b_enc, b_cert),
+        "group_reads": {"body_json": json.dumps({"p2p_only": True, "group_reads": [
+            {"group_uid_hex": "33" * 32, "read_ms": T0}]}, separators=(",", ":"))},
+        "group_approvals": group_approval_vectors(T0, a_root, a_sign),
         "own_pins": own_pins_vectors(T0, a_root, a_sign, a_cert, b_root, b_sign, b_cert),
         "mldsa": mldsa_vectors(T0, a_root, a_sign, a_cert, sig_input, rl_seed,
                                b"imcloud-relay-list-v1\0" + list_str.encode()),

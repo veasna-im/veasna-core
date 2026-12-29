@@ -2,6 +2,7 @@
 //! of our other devices, the pins we keep for every account, `sender_pq_sig` checks, and
 //! envelopes held until their device's attestation arrives.
 
+use crate::group_wait::Route;
 use crate::{Core, Error, Result};
 use rusqlite::{OptionalExtension, params};
 use veasna_proto::body::Body;
@@ -92,7 +93,7 @@ impl Core {
         for json in self.take_held(dev)? {
             if let Ok(env) = Envelope::from_json(&json) {
                 let history = self.held_from_history(&env.id)?;
-                let _ = self.take(&env, now_ms, history);
+                let _ = self.take(&env, now_ms, Route { history, from: None });
             }
         }
         Ok(())

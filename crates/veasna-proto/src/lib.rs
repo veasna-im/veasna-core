@@ -15,6 +15,8 @@ mod error;
 pub mod frames;
 pub mod group;
 pub mod group_admin;
+pub mod group_approval;
+pub mod group_sync;
 pub mod honour;
 pub mod identity;
 pub mod link;

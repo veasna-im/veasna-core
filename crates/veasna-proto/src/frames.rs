@@ -1,9 +1,11 @@
-//! Frames of the direct transport: the codec and the messages. PROTOCOL §6.2 and §7.2.
+//! Frames of the direct transport: the codec and the messages. PROTOCOL §6.2, §7.2 and §7.2.1.
 //!
 //! `frame = type(1) ‖ len(u32) ‖ payload`. Type 1 is a JSON object tagged by `"t"`; type 2 is a
 //! blob, `sha256 hex (64 ASCII) ‖ bytes`.
 
+use crate::body::lenient;
 use crate::envelope::Envelope;
+use crate::group_sync::GroupPart;
 use crate::{Error, Result, sha256};
 use serde::{Deserialize, Serialize};
 
@@ -119,13 +121,22 @@ pub enum Message {
         chats: Vec<SyncChat>,
         #[serde(default, skip_serializing_if = "is_zero")]
         since_ms: i64,
+        /// Groups (§7.2.1). Only a device that takes groups sends it.
+        #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+        groups: Option<GroupPart>,
     },
     SyncReply {
         envelopes: Vec<Envelope>,
         want: Vec<String>,
+        /// Groups (§7.2.1). Only in answer to an offer that has it.
+        #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+        groups: Option<GroupPart>,
     },
     SyncWanted {
         envelopes: Vec<Envelope>,
+        /// Groups (§7.2.1). Only to a device that sent it.
+        #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+        groups: Option<GroupPart>,
     },
     FetchBlobs {
         blobs: Vec<BlobWant>,

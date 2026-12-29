@@ -364,6 +364,76 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     r#"
     CREATE TABLE drafts (chat BLOB PRIMARY KEY, text TEXT NOT NULL);
     "#,
+    // 28: groups for the account's other devices (§7.2.1). The epoch of a stored group message, so
+    // they can be listed without opening them; what waits for a key by size and by the device that
+    // brought it; per own device, whether it takes groups and the last complete round with it;
+    // a count that moves with every change of a group; groups taken from an own device
+    // (`handed`), and the members' devices that heard of this device because of them (§4.8.6).
+    r#"
+    ALTER TABLE envelopes ADD COLUMN group_epoch INTEGER;
+    UPDATE envelopes SET group_epoch = json_extract(json, '$.group_epoch')
+        WHERE json_valid(json) AND conv IN (SELECT uid FROM groups);
+    CREATE INDEX envelopes_group ON envelopes(conv, hlc_ms, env_id, group_epoch)
+        WHERE group_epoch IS NOT NULL;
+    ALTER TABLE group_waiting ADD COLUMN hlc_ms INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE group_waiting ADD COLUMN bytes INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE group_waiting ADD COLUMN device BLOB NOT NULL DEFAULT x'';
+    ALTER TABLE group_waiting ADD COLUMN stranger INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE group_waiting ADD COLUMN history INTEGER NOT NULL DEFAULT 0;
+    UPDATE group_waiting SET bytes = length(json),
+        hlc_ms = coalesce(CASE WHEN json_valid(json) THEN json_extract(json, '$.hlc_ms') END, 0);
+    CREATE INDEX group_waiting_size ON group_waiting(uid, epoch, stranger, device, bytes);
+    CREATE INDEX history_skip_conv ON history_skip(conv, hlc_ms);
+    ALTER TABLE groups ADD COLUMN handed INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE group_told (device BLOB PRIMARY KEY, told_ms INTEGER NOT NULL);
+    CREATE TABLE group_sync (
+        device BLOB PRIMARY KEY, takes INTEGER NOT NULL, stamp INTEGER NOT NULL DEFAULT -1,
+        done_ms INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE group_change (id INTEGER PRIMARY KEY, n INTEGER NOT NULL);
+    INSERT INTO group_change (id, n) VALUES (1, 0);
+    CREATE TRIGGER group_change_key AFTER INSERT ON group_keys BEGIN
+        UPDATE group_change SET n = n + 1 WHERE id = 1;
+    END;
+    CREATE TRIGGER group_change_new AFTER INSERT ON groups BEGIN
+        UPDATE group_change SET n = n + 1 WHERE id = 1;
+    END;
+    CREATE TRIGGER group_change_state AFTER UPDATE ON groups
+    WHEN NEW.epoch != OLD.epoch OR NEW.left != OLD.left OR NEW.my_read_ms != OLD.my_read_ms BEGIN
+        UPDATE group_change SET n = n + 1 WHERE id = 1;
+    END;
+    CREATE TRIGGER group_change_message AFTER INSERT ON envelopes
+    WHEN json_valid(NEW.json) AND json_extract(NEW.json, '$.group_epoch') IS NOT NULL BEGIN
+        UPDATE envelopes SET group_epoch = json_extract(NEW.json, '$.group_epoch') WHERE env_id = NEW.env_id;
+        UPDATE group_change SET n = n + 1 WHERE id = 1;
+    END;
+    "#,
+    // 29: read marks of groups for the other own devices (§7.2.2): how far a group was read on this
+    // device and when, and how far the notes sent so far say.
+    r#"
+    ALTER TABLE groups ADD COLUMN read_here_ms INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE groups ADD COLUMN read_at_ms INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE groups ADD COLUMN read_sent_ms INTEGER NOT NULL DEFAULT 0;
+    "#,
+    // 30: which own devices may have groups (§7.2.3). Approvals by the device that gave them; without
+    // a signature: that device only said that our groups don't wait there. And per own device
+    // whether it waits, and when the app was told to ask about it.
+    r#"
+    CREATE TABLE group_ok (
+        device BLOB NOT NULL, by_device BLOB NOT NULL, at_ms INTEGER NOT NULL,
+        start INTEGER NOT NULL DEFAULT 0, sig BLOB, PRIMARY KEY (device, by_device)
+    );
+    CREATE TABLE group_ask (
+        device BLOB PRIMARY KEY, state INTEGER NOT NULL, since_ms INTEGER NOT NULL,
+        asked_ms INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TRIGGER group_change_ok AFTER INSERT ON group_ok WHEN NEW.sig IS NOT NULL BEGIN
+        UPDATE group_change SET n = n + 1 WHERE id = 1;
+    END;
+    CREATE TRIGGER group_change_ok_again AFTER UPDATE ON group_ok WHEN NEW.sig IS NOT NULL BEGIN
+        UPDATE group_change SET n = n + 1 WHERE id = 1;
+    END;
+    "#,
 ];
 
 /// An open store.

@@ -32,6 +32,10 @@ pub struct OwnDevice {
     pub kind: String,
     /// When this device last heard from it; 0 if never.
     pub seen_ms: i64,
+    /// What it calls itself (§7.2.3); empty if not known.
+    pub name: String,
+    /// It gets groups from this device (§7.2.3); always true for this one.
+    pub groups: bool,
 }
 
 /// What this device remembers about another own device. Kept here only.
@@ -39,7 +43,13 @@ pub struct OwnDevice {
 struct Seen {
     app: String,
     ms: i64,
+    #[serde(default)]
+    name: String,
 }
+
+/// This device's own name, as the app gave it.
+const META_DEVICE_NAME: &str = "device_name";
+const MAX_DEVICE_NAME: usize = 64;
 
 /// "Last heard" is saved again only after this long, not for every message.
 const SEEN_STEP_MS: i64 = 10 * 60_000;
@@ -89,6 +99,7 @@ impl Core {
     /// This account's devices, this one first.
     pub fn own_devices(&self, now_ms: i64) -> Result<Vec<OwnDevice>> {
         let me = self.cert().device_sign_pub;
+        let on = self.group_devices()?;
         let mut out: Vec<OwnDevice> = self
             .devices_of(&self.root(), now_ms)?
             .into_iter()
@@ -100,6 +111,8 @@ impl Core {
                     issued_ms: c.issued_at_ms,
                     kind: kind_of(&seen.app).to_string(),
                     seen_ms: seen.ms,
+                    name: if c.device_sign_pub == me { self.device_name() } else { seen.name },
+                    groups: on.contains(&c.device_sign_pub),
                 }
             })
             .collect();
@@ -123,9 +136,38 @@ impl Core {
         if app == old.app && ms - old.ms < SEEN_STEP_MS {
             return Ok(());
         }
-        let new = Seen { app, ms: ms.max(old.ms) };
-        let json = serde_json::to_vec(&new).map_err(|_| Error::Invalid("device note"))?;
+        self.save_seen(device, &Seen { app, ms: ms.max(old.ms), name: old.name })
+    }
+
+    fn save_seen(&self, device: &PublicKey, seen: &Seen) -> Result<()> {
+        let json = serde_json::to_vec(seen).map_err(|_| Error::Invalid("device note"))?;
         self.store.set_meta(&format!("own_seen:{}", hex::encode(device)), &json)
+    }
+
+    /// Keeps what another own device calls itself, for the list of devices only.
+    pub(crate) fn note_device_name(&self, cert: &DeviceCert, name: &str) -> Result<()> {
+        let device = &cert.device_sign_pub;
+        let name: String = name.trim().chars().take(MAX_DEVICE_NAME).collect();
+        let old = self.seen(device);
+        if cert.user_root_pub != self.root() || name.is_empty() || name == old.name {
+            return Ok(());
+        }
+        self.save_seen(device, &Seen { name, ..old })
+    }
+
+    /// What this device calls itself towards the account's other devices.
+    /// [`crate::net::Node::start`] sets it.
+    pub fn set_device_name(&self, name: &str) -> Result<()> {
+        let name: String = name.trim().chars().take(MAX_DEVICE_NAME).collect();
+        if name != self.device_name() {
+            self.store.set_meta(META_DEVICE_NAME, name.as_bytes())?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn device_name(&self) -> String {
+        let raw = self.store.meta(META_DEVICE_NAME).ok().flatten();
+        raw.and_then(|n| String::from_utf8(n).ok()).unwrap_or_default()
     }
 
     /// Queues this device's certificate announcement: to the own relay mailbox when the last one
@@ -252,24 +294,37 @@ impl Core {
     /// key, in the account's own conversation. It goes to the other devices directly and to the
     /// own relay mailbox.
     pub(crate) fn send_own(&mut self, body: &veasna_proto::body::Body, now_ms: i64) -> Result<Envelope> {
+        let mine = self.own_others(now_ms)?;
+        let env = self.seal_own(body, &mine, true, now_ms)?;
+        let tx = self.store.db.unchecked_transaction()?;
+        self.queue_own(&env, &mine, now_ms)?;
+        tx.commit()?;
+        Ok(env)
+    }
+
+    /// Seals an own-device note to these devices and this one, and with `sync_key` to the
+    /// account-sync key too.
+    pub(crate) fn seal_own(
+        &self,
+        body: &veasna_proto::body::Body,
+        others: &[DeviceCert],
+        sync_key: bool,
+        now_ms: i64,
+    ) -> Result<Envelope> {
         use veasna_proto::envelope::{DEFAULT_TTL_MS, Seal, seal};
         use veasna_proto::identity::dm_conv_uid;
         let me = self.root();
-        let mine: Vec<DeviceCert> = self
-            .devices_of(&me, now_ms)?
-            .into_iter()
-            .filter(|c| c.device_sign_pub != self.cert().device_sign_pub)
-            .collect();
-        let mut enc: Vec<PublicKey> = mine.iter().map(|c| c.device_enc_pub).collect();
+        let mut enc: Vec<PublicKey> = others.iter().map(|c| c.device_enc_pub).collect();
         enc.push(self.cert().device_enc_pub);
-        enc.push(self.sync_keys().enc_public());
-        let pq = self.pq_keys_with_sync(&[], &mine, true)?;
+        if sync_key {
+            enc.push(self.sync_keys().enc_public());
+        }
+        let pq = self.pq_keys_with_sync(&[], others, sync_key)?;
         let pq: Vec<(PublicKey, &[u8])> = pq.iter().map(|(k, ek)| (*k, ek.as_slice())).collect();
         let hlc = self.next_hlc(now_ms)?;
-        let conv = dm_conv_uid(&me, &me);
-        let env = seal(&Seal {
+        Ok(seal(&Seal {
             kind: Kind::Edit,
-            conv_uid: conv,
+            conv_uid: dm_conv_uid(&me, &me),
             mailbox_tag: mailbox_tag(&me),
             hlc_ms: hlc,
             random_id: crate::random_i64(),
@@ -280,21 +335,27 @@ impl Core {
             recipients: &enc,
             pq_keys: &pq,
             pq_signer: Some(self.pq_signer()),
-        })?;
-        let tx = self.store.db.unchecked_transaction()?;
-        tx.execute(
+        })?)
+    }
+
+    /// Stores an own-device note, and queues it for these devices and the own relay mailbox. The
+    /// caller holds the transaction.
+    pub(crate) fn queue_own(&self, env: &Envelope, others: &[DeviceCert], now_ms: i64) -> Result<()> {
+        let me = self.root();
+        let conv = veasna_proto::identity::dm_conv_uid(&me, &me);
+        let db = &self.store.db;
+        db.execute(
             "INSERT OR IGNORE INTO envelopes (env_id, conv, hlc_ms, json) VALUES (?1, ?2, ?3, ?4)",
-            params![env.id, &conv[..], hlc, env.to_json()],
+            params![env.id, &conv[..], env.hlc_ms, env.to_json()],
         )?;
-        for c in &mine {
-            tx.execute(
+        for c in others {
+            db.execute(
                 "INSERT OR IGNORE INTO outbox (env_id, device_sign, root, expires_at_ms) VALUES (?1, ?2, ?3, ?4)",
                 params![env.id, &c.device_sign_pub[..], &me[..], now_ms + crate::OUTBOX_TTL_MS],
             )?;
         }
-        tx.execute("INSERT OR IGNORE INTO own_mail (env_id) VALUES (?1)", params![env.id])?;
-        tx.commit()?;
-        Ok(env)
+        db.execute("INSERT OR IGNORE INTO own_mail (env_id) VALUES (?1)", params![env.id])?;
+        Ok(())
     }
 
     /// The contact snapshot (§7.1): approved and blocked people, and our open requests.
@@ -537,6 +598,12 @@ impl Core {
         }
         if let Some(pins) = &body.own_pins {
             return self.take_own_pins(pins, from, now_ms);
+        }
+        if let Some(reads) = &body.group_reads {
+            return self.take_group_reads(reads, from, now_ms);
+        }
+        if let Some(list) = &body.group_approvals {
+            return self.take_approval_note(list, from, now_ms);
         }
         if (body.relay_admin_share.is_some() || body.relay_admin_done.is_some())
             && self.take_relay_admin_note(body, from, now_ms)?

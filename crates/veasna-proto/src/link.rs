@@ -247,6 +247,10 @@ pub struct LinkGrant {
     /// before it meets any other. Older versions don't send it and ignore it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub revocations_hex: Vec<String>,
+    /// The signing key of the device that approved the link: the new device may give it groups
+    /// (§7.2.3). Older versions don't send it and ignore it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub by_hex: String,
 }
 
 impl Drop for LinkGrant {
@@ -272,6 +276,7 @@ impl LinkGrant {
             root_seed_hex: hex::encode(&root.seed()[..]),
             name: clip(name),
             revocations_hex: Vec::new(),
+            by_hex: String::new(),
         };
         Ok((grant, cert))
     }
@@ -280,6 +285,11 @@ impl LinkGrant {
     pub fn add_revocations(&mut self, newest_first: &[Revocation]) {
         self.revocations_hex =
             newest_first.iter().take(MAX_GRANT_REVOCATIONS).map(|r| hex::encode(r.to_bytes())).collect();
+    }
+
+    /// The device that approved the link, if the grant names it.
+    pub fn by(&self) -> Option<PublicKey> {
+        crate::util::hex_n(&self.by_hex, "by_hex").ok()
     }
 
     /// The removals in the grant that `root` signed. Each is checked by its own signature; one

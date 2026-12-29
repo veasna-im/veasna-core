@@ -335,6 +335,33 @@ fn frames_vector() {
     let bf = frames::encode_blob(&empty).expect("enc");
     assert_eq!(hex::encode(&bf), f["blob_empty_file"]);
 
+    // Groups in the sync between own devices (§7.2.1): the marker alone, and a list.
+    use veasna_proto::group_sync::{GroupList, GroupPart};
+    let offer = |groups| Message::SyncOffer { chats: Vec::new(), since_ms: 0, groups: Some(groups) };
+    let marker = offer(GroupPart::marker());
+    assert_eq!(hex::encode(frames::encode_json(&marker).expect("enc")), f["sync_offer_groups"]);
+    let list = offer(GroupPart {
+        list: Some(vec![GroupList {
+            group_uid_hex: "33".repeat(32),
+            epoch: 3,
+            keys: vec![(2, 3)],
+            ids: vec!["44".repeat(32)],
+            hlcs: vec![1_767_225_600_000],
+            skip: vec!["55".repeat(32)],
+            from_ms: 1_767_225_500_000,
+            read_ms: 1_767_225_600_000,
+            ..GroupList::default()
+        }]),
+        ..GroupPart::marker()
+    });
+    let raw = bytes(&f["sync_offer_group_list"]);
+    assert_eq!(hex::encode(frames::encode_json(&list).expect("enc")), hex::encode(&raw));
+    assert_eq!(frames::decode(&raw).expect("ok").expect("frame").0, Frame::Json(list));
+    // A `groups` field of another shape reads as absent and leaves the rest of the message whole.
+    let odd: Message =
+        serde_json::from_str(r#"{"t":"sync_reply","envelopes":[],"want":["a"],"groups":7}"#).expect("reads");
+    assert_eq!(odd, Message::SyncReply { envelopes: vec![], want: vec!["a".into()], groups: None });
+
     // Decoding: a stream of frames, split at every byte.
     let mut stream = bytes(&f["blobs_done"]);
     stream.extend_from_slice(&bf);
@@ -1187,6 +1214,32 @@ fn groups_admins() {
         let (r, p) = (d["rank"].as_u64().expect("r") as usize, d["place"].as_u64().expect("p") as usize);
         assert_eq!(heal_delay_ms(r, p), d["ms"].as_i64().expect("ms"));
     }
+}
+
+#[test]
+fn group_reads() {
+    use veasna_proto::body::Body;
+    use veasna_proto::group_sync::GroupRead;
+    let v = v();
+    let json = v["group_reads"]["body_json"].as_str().expect("body");
+    let read = GroupRead { group_uid_hex: "33".repeat(32), read_ms: 1_767_225_600_000 };
+    let body = Body::parse(json);
+    assert_eq!(body.group_reads, Some(vec![read.clone()]));
+    assert_eq!(Body::note(|b| b.group_reads = Some(vec![read])).to_json(), json);
+}
+
+#[test]
+fn group_approvals() {
+    use veasna_proto::body::Body;
+    use veasna_proto::group_approval::GroupApproval;
+    let v = v();
+    let (a, _, ac, _) = certs(&v);
+    let device = DeviceKeys::from_secrets(&[4; 32], &[5; 32]).sign_public();
+    let json = v["group_approvals"]["body_json"].as_str().expect("body");
+    let list = Body::parse(json).group_approvals.expect("approvals");
+    assert_eq!(list, [GroupApproval::sign(&a.dev, &ac.user_root_pub, &device, T0, false)]);
+    assert_eq!(list[0].check(&ac.user_root_pub).expect("good"), (device, a.dev.sign_public()));
+    assert_eq!(Body::note(|b| b.group_approvals = Some(list)).to_json(), json);
 }
 
 #[test]
