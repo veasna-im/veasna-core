@@ -6,6 +6,7 @@
 //!
 //! Written clean-room from PROTOCOL.md (see docs/adr/0001-clean-room.md).
 
+pub mod ballot;
 pub mod beacon;
 pub mod blob;
 pub mod body;

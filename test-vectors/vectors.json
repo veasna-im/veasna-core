@@ -3513,6 +3513,1019 @@
       "key_proof": "38b28c862201364e258ea61bb24953b052b4ba63676d22b523a2395411ff6aac"
     }
   },
+  "ballots": {
+    "text": "\ud83d\uddf3 Where do we eat?\n1) Noodles\n2) Rice\n3) Pizza\n\nVoting needs a newer version of the app.",
+    "polls": [
+      {
+        "name": "one answer",
+        "body_json": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"Where do we eat?\",\"answers\":[\"Noodles\",\"Rice\",\"Pizza\"]}}",
+        "valid": true
+      },
+      {
+        "name": "several answers",
+        "body_json": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"Where do we eat?\",\"answers\":[\"Noodles\",\"Rice\",\"Pizza\"],\"pick_many\":true}}",
+        "valid": true
+      },
+      {
+        "name": "pick_many is false",
+        "body_json": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"Where do we eat?\",\"answers\":[\"Noodles\",\"Rice\",\"Pizza\"],\"pick_many\":false}}",
+        "valid": true
+      },
+      {
+        "name": "unknown field inside",
+        "body_json": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"Where do we eat?\",\"answers\":[\"Noodles\",\"Rice\",\"Pizza\"],\"later\":[1]}}",
+        "valid": true
+      },
+      {
+        "name": "answers that differ in capitals",
+        "body_json": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"Where do we eat?\",\"answers\":[\"Pizza\",\"pizza\"]}}",
+        "valid": true
+      },
+      {
+        "name": "an accent as one character and as two",
+        "body_json": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"Where do we eat?\",\"answers\":[\"Caf\u00e9\",\"Cafe\u0301\"]}}",
+        "valid": true
+      },
+      {
+        "name": "longest",
+        "body_json": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\",\"answers\":[\"\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\u1780\",\"\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\ud83c\udf5c\"]}}",
+        "valid": true
+      },
+      {
+        "name": "format 2",
+        "body_json": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":{\"format\":2,\"ask\":\"Where do we eat?\",\"answers\":[\"Noodles\",\"Rice\",\"Pizza\"]}}",
+        "valid": false
+      },
+      {
+        "name": "no format",
+        "body_json": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":{\"ask\":\"Where do we eat?\",\"answers\":[\"Noodles\",\"Rice\",\"Pizza\"]}}",
+        "valid": false
+      },
+      {
+        "name": "format 1.0",
+        "body_json": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":{\"format\":1.0,\"ask\":\"Where do we eat?\",\"answers\":[\"Noodles\",\"Rice\",\"Pizza\"]}}",
+        "valid": false
+      },
+      {
+        "name": "question too long",
+        "body_json": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\u179f\",\"answers\":[\"Noodles\",\"Rice\",\"Pizza\"]}}",
+        "valid": false
+      },
+      {
+        "name": "no question",
+        "body_json": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"\",\"answers\":[\"Noodles\",\"Rice\",\"Pizza\"]}}",
+        "valid": false
+      },
+      {
+        "name": "one answer only",
+        "body_json": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"Where do we eat?\",\"answers\":[\"Rice\"]}}",
+        "valid": false
+      },
+      {
+        "name": "eleven answers",
+        "body_json": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"Where do we eat?\",\"answers\":[\"0\",\"1\",\"2\",\"3\",\"4\",\"5\",\"6\",\"7\",\"8\",\"9\",\"10\"]}}",
+        "valid": false
+      },
+      {
+        "name": "answer too long",
+        "body_json": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"Where do we eat?\",\"answers\":[\"Rice\",\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]}}",
+        "valid": false
+      },
+      {
+        "name": "same answer twice",
+        "body_json": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"Where do we eat?\",\"answers\":[\"Rice\",\"Rice\"]}}",
+        "valid": false
+      },
+      {
+        "name": "space at the end",
+        "body_json": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"Where do we eat?\",\"answers\":[\"Rice\",\"Pizza \"]}}",
+        "valid": false
+      },
+      {
+        "name": "line break",
+        "body_json": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"Where\\ndo we eat?\",\"answers\":[\"Noodles\",\"Rice\",\"Pizza\"]}}",
+        "valid": false
+      },
+      {
+        "name": "U+2028",
+        "body_json": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"Where do we eat?\",\"answers\":[\"Rice\",\"Piz\u2028za\"]}}",
+        "valid": false
+      },
+      {
+        "name": "pick_many is null",
+        "body_json": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"Where do we eat?\",\"answers\":[\"Noodles\",\"Rice\",\"Pizza\"],\"pick_many\":null}}",
+        "valid": false
+      },
+      {
+        "name": "pick_many is 1",
+        "body_json": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"Where do we eat?\",\"answers\":[\"Noodles\",\"Rice\",\"Pizza\"],\"pick_many\":1}}",
+        "valid": false
+      },
+      {
+        "name": "an answer is a number",
+        "body_json": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"Where do we eat?\",\"answers\":[\"Rice\",2]}}",
+        "valid": false
+      },
+      {
+        "name": "a string",
+        "body_json": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":\"poll\"}",
+        "valid": false
+      },
+      {
+        "name": "as an answer",
+        "body_json": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"Where do we eat?\",\"answers\":[\"Noodles\",\"Rice\",\"Pizza\"]},\"reply_to_id\":5}",
+        "valid": true
+      },
+      {
+        "name": "empty text",
+        "body_json": "{\"text\":\"\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"Where do we eat?\",\"answers\":[\"Noodles\",\"Rice\",\"Pizza\"]}}",
+        "valid": false
+      },
+      {
+        "name": "no text",
+        "body_json": "{\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"Where do we eat?\",\"answers\":[\"Noodles\",\"Rice\",\"Pizza\"]}}",
+        "valid": false
+      },
+      {
+        "name": "with a sticker",
+        "body_json": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"Where do we eat?\",\"answers\":[\"Noodles\",\"Rice\",\"Pizza\"]},\"sticker\":{}}",
+        "valid": false
+      }
+    ],
+    "notes": [
+      {
+        "name": "vote",
+        "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[1],\"at_ms\":1767225600000}}",
+        "valid": true
+      },
+      {
+        "name": "vote taken back",
+        "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[],\"at_ms\":1767225600000}}",
+        "valid": true
+      },
+      {
+        "name": "vote with a name beside it",
+        "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[1],\"at_ms\":1767225600000},\"sender_name\":\"Bob\"}",
+        "valid": true
+      },
+      {
+        "name": "vote at the greatest time",
+        "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[1],\"at_ms\":253402300799999}}",
+        "valid": true
+      },
+      {
+        "name": "vote after the greatest time",
+        "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[1],\"at_ms\":253402300800000}}",
+        "valid": false
+      },
+      {
+        "name": "vote at 0",
+        "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[1],\"at_ms\":0}}",
+        "valid": false
+      },
+      {
+        "name": "same pick twice",
+        "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[1,1],\"at_ms\":1767225600000}}",
+        "valid": false
+      },
+      {
+        "name": "pick 1.0",
+        "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[1.0],\"at_ms\":1767225600000}}",
+        "valid": false
+      },
+      {
+        "name": "pick 1e0",
+        "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[1e0],\"at_ms\":1767225600000}}",
+        "valid": false
+      },
+      {
+        "name": "pick -1",
+        "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[-1],\"at_ms\":1767225600000}}",
+        "valid": false
+      },
+      {
+        "name": "picks is null",
+        "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":null,\"at_ms\":1767225600000}}",
+        "valid": false
+      },
+      {
+        "name": "at_ms as text",
+        "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[1],\"at_ms\":\"1767225600000\"}}",
+        "valid": false
+      },
+      {
+        "name": "key in capitals",
+        "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"message_id\":\"7000000000000000001\",\"picks\":[1],\"at_ms\":1767225600000}}",
+        "valid": false
+      },
+      {
+        "name": "message_id as a number",
+        "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":7000000000000000001,\"picks\":[1],\"at_ms\":1767225600000}}",
+        "valid": false
+      },
+      {
+        "name": "message_id with a zero before it",
+        "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"07000000000000000001\",\"picks\":[1],\"at_ms\":1767225600000}}",
+        "valid": false
+      },
+      {
+        "name": "vote in format 2",
+        "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":2,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[1],\"at_ms\":1767225600000}}",
+        "valid": false
+      },
+      {
+        "name": "close",
+        "body_json": "{\"p2p_only\":true,\"ballot_result\":{\"format\":1,\"message_id\":\"7000000000000000001\",\"counted\":[[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",[0]],[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",[1]]],\"at_ms\":1767225600000}}",
+        "valid": true
+      },
+      {
+        "name": "close without votes",
+        "body_json": "{\"p2p_only\":true,\"ballot_result\":{\"format\":1,\"message_id\":\"7000000000000000001\",\"counted\":[],\"at_ms\":1767225600000}}",
+        "valid": true
+      },
+      {
+        "name": "close in format 2",
+        "body_json": "{\"p2p_only\":true,\"ballot_result\":{\"format\":2,\"message_id\":\"7000000000000000001\",\"counted\":[],\"at_ms\":1767225600000}}",
+        "valid": false
+      },
+      {
+        "name": "a person twice",
+        "body_json": "{\"p2p_only\":true,\"ballot_result\":{\"format\":1,\"message_id\":\"7000000000000000001\",\"counted\":[[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",[0]],[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",[1]]],\"at_ms\":1767225600000}}",
+        "valid": false
+      },
+      {
+        "name": "people not in order",
+        "body_json": "{\"p2p_only\":true,\"ballot_result\":{\"format\":1,\"message_id\":\"7000000000000000001\",\"counted\":[[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",[0]],[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",[1]]],\"at_ms\":1767225600000}}",
+        "valid": false
+      },
+      {
+        "name": "a person in capitals",
+        "body_json": "{\"p2p_only\":true,\"ballot_result\":{\"format\":1,\"message_id\":\"7000000000000000001\",\"counted\":[[\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",[0]]],\"at_ms\":1767225600000}}",
+        "valid": false
+      },
+      {
+        "name": "a person without a pick",
+        "body_json": "{\"p2p_only\":true,\"ballot_result\":{\"format\":1,\"message_id\":\"7000000000000000001\",\"counted\":[[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",[]]],\"at_ms\":1767225600000}}",
+        "valid": false
+      },
+      {
+        "name": "picks not in order",
+        "body_json": "{\"p2p_only\":true,\"ballot_result\":{\"format\":1,\"message_id\":\"7000000000000000001\",\"counted\":[[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",[2,0]]],\"at_ms\":1767225600000}}",
+        "valid": false
+      },
+      {
+        "name": "201 people",
+        "body_json": "{\"p2p_only\":true,\"ballot_result\":{\"format\":1,\"message_id\":\"7000000000000000001\",\"counted\":[[\"0000000000000000000000000000000000000000000000000000000000000000\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000001\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000002\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000003\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000004\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000005\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000006\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000007\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000008\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000009\",[0]],[\"000000000000000000000000000000000000000000000000000000000000000a\",[0]],[\"000000000000000000000000000000000000000000000000000000000000000b\",[0]],[\"000000000000000000000000000000000000000000000000000000000000000c\",[0]],[\"000000000000000000000000000000000000000000000000000000000000000d\",[0]],[\"000000000000000000000000000000000000000000000000000000000000000e\",[0]],[\"000000000000000000000000000000000000000000000000000000000000000f\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000010\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000011\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000012\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000013\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000014\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000015\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000016\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000017\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000018\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000019\",[0]],[\"000000000000000000000000000000000000000000000000000000000000001a\",[0]],[\"000000000000000000000000000000000000000000000000000000000000001b\",[0]],[\"000000000000000000000000000000000000000000000000000000000000001c\",[0]],[\"000000000000000000000000000000000000000000000000000000000000001d\",[0]],[\"000000000000000000000000000000000000000000000000000000000000001e\",[0]],[\"000000000000000000000000000000000000000000000000000000000000001f\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000020\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000021\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000022\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000023\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000024\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000025\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000026\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000027\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000028\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000029\",[0]],[\"000000000000000000000000000000000000000000000000000000000000002a\",[0]],[\"000000000000000000000000000000000000000000000000000000000000002b\",[0]],[\"000000000000000000000000000000000000000000000000000000000000002c\",[0]],[\"000000000000000000000000000000000000000000000000000000000000002d\",[0]],[\"000000000000000000000000000000000000000000000000000000000000002e\",[0]],[\"000000000000000000000000000000000000000000000000000000000000002f\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000030\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000031\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000032\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000033\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000034\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000035\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000036\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000037\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000038\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000039\",[0]],[\"000000000000000000000000000000000000000000000000000000000000003a\",[0]],[\"000000000000000000000000000000000000000000000000000000000000003b\",[0]],[\"000000000000000000000000000000000000000000000000000000000000003c\",[0]],[\"000000000000000000000000000000000000000000000000000000000000003d\",[0]],[\"000000000000000000000000000000000000000000000000000000000000003e\",[0]],[\"000000000000000000000000000000000000000000000000000000000000003f\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000040\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000041\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000042\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000043\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000044\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000045\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000046\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000047\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000048\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000049\",[0]],[\"000000000000000000000000000000000000000000000000000000000000004a\",[0]],[\"000000000000000000000000000000000000000000000000000000000000004b\",[0]],[\"000000000000000000000000000000000000000000000000000000000000004c\",[0]],[\"000000000000000000000000000000000000000000000000000000000000004d\",[0]],[\"000000000000000000000000000000000000000000000000000000000000004e\",[0]],[\"000000000000000000000000000000000000000000000000000000000000004f\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000050\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000051\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000052\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000053\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000054\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000055\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000056\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000057\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000058\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000059\",[0]],[\"000000000000000000000000000000000000000000000000000000000000005a\",[0]],[\"000000000000000000000000000000000000000000000000000000000000005b\",[0]],[\"000000000000000000000000000000000000000000000000000000000000005c\",[0]],[\"000000000000000000000000000000000000000000000000000000000000005d\",[0]],[\"000000000000000000000000000000000000000000000000000000000000005e\",[0]],[\"000000000000000000000000000000000000000000000000000000000000005f\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000060\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000061\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000062\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000063\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000064\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000065\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000066\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000067\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000068\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000069\",[0]],[\"000000000000000000000000000000000000000000000000000000000000006a\",[0]],[\"000000000000000000000000000000000000000000000000000000000000006b\",[0]],[\"000000000000000000000000000000000000000000000000000000000000006c\",[0]],[\"000000000000000000000000000000000000000000000000000000000000006d\",[0]],[\"000000000000000000000000000000000000000000000000000000000000006e\",[0]],[\"000000000000000000000000000000000000000000000000000000000000006f\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000070\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000071\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000072\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000073\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000074\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000075\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000076\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000077\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000078\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000079\",[0]],[\"000000000000000000000000000000000000000000000000000000000000007a\",[0]],[\"000000000000000000000000000000000000000000000000000000000000007b\",[0]],[\"000000000000000000000000000000000000000000000000000000000000007c\",[0]],[\"000000000000000000000000000000000000000000000000000000000000007d\",[0]],[\"000000000000000000000000000000000000000000000000000000000000007e\",[0]],[\"000000000000000000000000000000000000000000000000000000000000007f\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000080\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000081\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000082\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000083\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000084\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000085\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000086\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000087\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000088\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000089\",[0]],[\"000000000000000000000000000000000000000000000000000000000000008a\",[0]],[\"000000000000000000000000000000000000000000000000000000000000008b\",[0]],[\"000000000000000000000000000000000000000000000000000000000000008c\",[0]],[\"000000000000000000000000000000000000000000000000000000000000008d\",[0]],[\"000000000000000000000000000000000000000000000000000000000000008e\",[0]],[\"000000000000000000000000000000000000000000000000000000000000008f\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000090\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000091\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000092\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000093\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000094\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000095\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000096\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000097\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000098\",[0]],[\"0000000000000000000000000000000000000000000000000000000000000099\",[0]],[\"000000000000000000000000000000000000000000000000000000000000009a\",[0]],[\"000000000000000000000000000000000000000000000000000000000000009b\",[0]],[\"000000000000000000000000000000000000000000000000000000000000009c\",[0]],[\"000000000000000000000000000000000000000000000000000000000000009d\",[0]],[\"000000000000000000000000000000000000000000000000000000000000009e\",[0]],[\"000000000000000000000000000000000000000000000000000000000000009f\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000a0\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000a1\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000a2\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000a3\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000a4\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000a5\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000a6\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000a7\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000a8\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000a9\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000aa\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000ab\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000ac\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000ad\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000ae\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000af\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000b0\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000b1\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000b2\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000b3\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000b4\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000b5\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000b6\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000b7\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000b8\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000b9\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000ba\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000bb\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000bc\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000bd\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000be\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000bf\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000c0\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000c1\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000c2\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000c3\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000c4\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000c5\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000c6\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000c7\",[0]],[\"00000000000000000000000000000000000000000000000000000000000000c8\",[0]]],\"at_ms\":1767225600000}}",
+        "valid": false
+      },
+      {
+        "name": "vote and close in one note",
+        "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[1],\"at_ms\":1767225600000},\"ballot_result\":{\"format\":1,\"message_id\":\"7000000000000000001\",\"counted\":[],\"at_ms\":1767225600000}}",
+        "valid": false
+      }
+    ],
+    "unreadable": [
+      {
+        "name": "poll: a number that is too large",
+        "body_json": "{\"text\":\"hello\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"Where do we eat?\",\"answers\":[\"Noodles\",\"Rice\",\"Pizza\"],\"later\":1e999}}",
+        "text": "hello"
+      },
+      {
+        "name": "vote: a number that is too large",
+        "body_json": "{\"text\":\"hello\",\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[1],\"at_ms\":1767225600000,\"later\":1e999}}",
+        "text": "hello"
+      },
+      {
+        "name": "close: a number that is too large",
+        "body_json": "{\"text\":\"hello\",\"p2p_only\":true,\"ballot_result\":{\"format\":1,\"message_id\":\"7000000000000000001\",\"counted\":[],\"at_ms\":1767225600000,\"later\":1e999}}",
+        "text": "hello"
+      },
+      {
+        "name": "poll: half a surrogate pair",
+        "body_json": "{\"text\":\"hello\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"Where do we eat?\",\"answers\":[\"Noodles\",\"Rice\",\"Pizza\"],\"later\":\"\\ud83c\"}}",
+        "text": "hello"
+      },
+      {
+        "name": "vote: half a surrogate pair",
+        "body_json": "{\"text\":\"hello\",\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[1],\"at_ms\":1767225600000,\"later\":\"\\ud83c\"}}",
+        "text": "hello"
+      },
+      {
+        "name": "close: half a surrogate pair",
+        "body_json": "{\"text\":\"hello\",\"p2p_only\":true,\"ballot_result\":{\"format\":1,\"message_id\":\"7000000000000000001\",\"counted\":[],\"at_ms\":1767225600000,\"later\":\"\\ud83c\"}}",
+        "text": "hello"
+      },
+      {
+        "name": "poll: nested 128 deep with the field itself",
+        "body_json": "{\"text\":\"hello\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"Where do we eat?\",\"answers\":[\"Noodles\",\"Rice\",\"Pizza\"],\"later\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}}",
+        "text": "hello"
+      },
+      {
+        "name": "vote: nested 128 deep with the field itself",
+        "body_json": "{\"text\":\"hello\",\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[1],\"at_ms\":1767225600000,\"later\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}}",
+        "text": "hello"
+      },
+      {
+        "name": "close: nested 128 deep with the field itself",
+        "body_json": "{\"text\":\"hello\",\"p2p_only\":true,\"ballot_result\":{\"format\":1,\"message_id\":\"7000000000000000001\",\"counted\":[],\"at_ms\":1767225600000,\"later\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}}",
+        "text": "hello"
+      },
+      {
+        "name": "vote beside an unreadable close",
+        "body_json": "{\"text\":\"hello\",\"p2p_only\":true,\"ballot_result\":1e999,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[1],\"at_ms\":1767225600000}}",
+        "text": "hello"
+      }
+    ],
+    "count": [
+      {
+        "name": "open",
+        "poll": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"Where do we eat?\",\"answers\":[\"Noodles\",\"Rice\",\"Pizza\"]}}",
+        "asker_hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "message_id": "7000000000000000001",
+        "two_people": null,
+        "removed_devices": [],
+        "envelopes": [
+          {
+            "id": "1010101010101010101010101010101010101010101010101010101010101010",
+            "from": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "device": "0101010101010101010101010101010101010101010101010101010101010101",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[0],\"at_ms\":1767225600001}}"
+          },
+          {
+            "id": "3030303030303030303030303030303030303030303030303030303030303030",
+            "from": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "device": "0202020202020202020202020202020202020202020202020202020202020202",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[1],\"at_ms\":1767225600001}}"
+          },
+          {
+            "id": "2020202020202020202020202020202020202020202020202020202020202020",
+            "from": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "device": "1111111111111111111111111111111111111111111111111111111111111111",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[2],\"at_ms\":1767225600005}}"
+          },
+          {
+            "id": "4040404040404040404040404040404040404040404040404040404040404040",
+            "from": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "device": "1111111111111111111111111111111111111111111111111111111111111111",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[3],\"at_ms\":1767225600006}}"
+          },
+          {
+            "id": "4141414141414141414141414141414141414141414141414141414141414141",
+            "from": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "device": "1111111111111111111111111111111111111111111111111111111111111111",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[0,1],\"at_ms\":1767225600007}}"
+          },
+          {
+            "id": "4242424242424242424242424242424242424242424242424242424242424242",
+            "from": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "device": "1111111111111111111111111111111111111111111111111111111111111111",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":2,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[0],\"at_ms\":1767225600008}}"
+          },
+          {
+            "id": "5050505050505050505050505050505050505050505050505050505050505050",
+            "from": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "device": "2121212121212121212121212121212121212121212121212121212121212121",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[1],\"at_ms\":1767225600002}}"
+          },
+          {
+            "id": "5151515151515151515151515151515151515151515151515151515151515151",
+            "from": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "device": "2121212121212121212121212121212121212121212121212121212121212121",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[],\"at_ms\":1767225600009}}"
+          },
+          {
+            "id": "6060606060606060606060606060606060606060606060606060606060606060",
+            "from": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "device": "3131313131313131313131313131313131313131313131313131313131313131",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[0],\"at_ms\":1767225600003}}"
+          },
+          {
+            "id": "6161616161616161616161616161616161616161616161616161616161616161",
+            "from": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "device": "3131313131313131313131313131313131313131313131313131313131313131",
+            "body_json": "{\"p2p_only\":true,\"ballot_result\":{\"format\":1,\"message_id\":\"7000000000000000001\",\"counted\":[],\"at_ms\":1767225600001}}"
+          }
+        ],
+        "closed": false,
+        "counted": [
+          [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            [
+              1
+            ]
+          ],
+          [
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            [
+              2
+            ]
+          ],
+          [
+            "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            [
+              0
+            ]
+          ]
+        ]
+      },
+      {
+        "name": "closed, with a late vote and a later close",
+        "poll": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"Where do we eat?\",\"answers\":[\"Noodles\",\"Rice\",\"Pizza\"]}}",
+        "asker_hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "message_id": "7000000000000000001",
+        "two_people": null,
+        "removed_devices": [],
+        "envelopes": [
+          {
+            "id": "1010101010101010101010101010101010101010101010101010101010101010",
+            "from": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "device": "0101010101010101010101010101010101010101010101010101010101010101",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[0],\"at_ms\":1767225600001}}"
+          },
+          {
+            "id": "3030303030303030303030303030303030303030303030303030303030303030",
+            "from": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "device": "0202020202020202020202020202020202020202020202020202020202020202",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[1],\"at_ms\":1767225600001}}"
+          },
+          {
+            "id": "2020202020202020202020202020202020202020202020202020202020202020",
+            "from": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "device": "1111111111111111111111111111111111111111111111111111111111111111",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[2],\"at_ms\":1767225600005}}"
+          },
+          {
+            "id": "4040404040404040404040404040404040404040404040404040404040404040",
+            "from": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "device": "1111111111111111111111111111111111111111111111111111111111111111",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[3],\"at_ms\":1767225600006}}"
+          },
+          {
+            "id": "4141414141414141414141414141414141414141414141414141414141414141",
+            "from": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "device": "1111111111111111111111111111111111111111111111111111111111111111",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[0,1],\"at_ms\":1767225600007}}"
+          },
+          {
+            "id": "4242424242424242424242424242424242424242424242424242424242424242",
+            "from": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "device": "1111111111111111111111111111111111111111111111111111111111111111",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":2,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[0],\"at_ms\":1767225600008}}"
+          },
+          {
+            "id": "5050505050505050505050505050505050505050505050505050505050505050",
+            "from": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "device": "2121212121212121212121212121212121212121212121212121212121212121",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[1],\"at_ms\":1767225600002}}"
+          },
+          {
+            "id": "5151515151515151515151515151515151515151515151515151515151515151",
+            "from": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "device": "2121212121212121212121212121212121212121212121212121212121212121",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[],\"at_ms\":1767225600009}}"
+          },
+          {
+            "id": "6060606060606060606060606060606060606060606060606060606060606060",
+            "from": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "device": "3131313131313131313131313131313131313131313131313131313131313131",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[0],\"at_ms\":1767225600003}}"
+          },
+          {
+            "id": "6161616161616161616161616161616161616161616161616161616161616161",
+            "from": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "device": "3131313131313131313131313131313131313131313131313131313131313131",
+            "body_json": "{\"p2p_only\":true,\"ballot_result\":{\"format\":1,\"message_id\":\"7000000000000000001\",\"counted\":[],\"at_ms\":1767225600001}}"
+          },
+          {
+            "id": "7070707070707070707070707070707070707070707070707070707070707070",
+            "from": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "device": "0101010101010101010101010101010101010101010101010101010101010101",
+            "body_json": "{\"p2p_only\":true,\"ballot_result\":{\"format\":1,\"message_id\":\"7000000000000000001\",\"counted\":[[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",[1]],[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",[2]]],\"at_ms\":1767225600020}}"
+          },
+          {
+            "id": "7171717171717171717171717171717171717171717171717171717171717171",
+            "from": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "device": "0202020202020202020202020202020202020202020202020202020202020202",
+            "body_json": "{\"p2p_only\":true,\"ballot_result\":{\"format\":1,\"message_id\":\"7000000000000000001\",\"counted\":[[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",[1]],[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",[2]],[\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",[0]]],\"at_ms\":1767225600030}}"
+          },
+          {
+            "id": "7272727272727272727272727272727272727272727272727272727272727272",
+            "from": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "device": "1111111111111111111111111111111111111111111111111111111111111111",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[0],\"at_ms\":1767225600040}}"
+          }
+        ],
+        "closed": true,
+        "counted": [
+          [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            [
+              1
+            ]
+          ],
+          [
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            [
+              2
+            ]
+          ]
+        ]
+      },
+      {
+        "name": "the first close is from a device that was removed",
+        "poll": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"Where do we eat?\",\"answers\":[\"Noodles\",\"Rice\",\"Pizza\"]}}",
+        "asker_hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "message_id": "7000000000000000001",
+        "two_people": null,
+        "removed_devices": [
+          "0101010101010101010101010101010101010101010101010101010101010101"
+        ],
+        "envelopes": [
+          {
+            "id": "1010101010101010101010101010101010101010101010101010101010101010",
+            "from": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "device": "0101010101010101010101010101010101010101010101010101010101010101",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[0],\"at_ms\":1767225600001}}"
+          },
+          {
+            "id": "3030303030303030303030303030303030303030303030303030303030303030",
+            "from": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "device": "0202020202020202020202020202020202020202020202020202020202020202",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[1],\"at_ms\":1767225600001}}"
+          },
+          {
+            "id": "2020202020202020202020202020202020202020202020202020202020202020",
+            "from": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "device": "1111111111111111111111111111111111111111111111111111111111111111",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[2],\"at_ms\":1767225600005}}"
+          },
+          {
+            "id": "4040404040404040404040404040404040404040404040404040404040404040",
+            "from": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "device": "1111111111111111111111111111111111111111111111111111111111111111",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[3],\"at_ms\":1767225600006}}"
+          },
+          {
+            "id": "4141414141414141414141414141414141414141414141414141414141414141",
+            "from": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "device": "1111111111111111111111111111111111111111111111111111111111111111",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[0,1],\"at_ms\":1767225600007}}"
+          },
+          {
+            "id": "4242424242424242424242424242424242424242424242424242424242424242",
+            "from": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "device": "1111111111111111111111111111111111111111111111111111111111111111",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":2,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[0],\"at_ms\":1767225600008}}"
+          },
+          {
+            "id": "5050505050505050505050505050505050505050505050505050505050505050",
+            "from": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "device": "2121212121212121212121212121212121212121212121212121212121212121",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[1],\"at_ms\":1767225600002}}"
+          },
+          {
+            "id": "5151515151515151515151515151515151515151515151515151515151515151",
+            "from": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "device": "2121212121212121212121212121212121212121212121212121212121212121",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[],\"at_ms\":1767225600009}}"
+          },
+          {
+            "id": "6060606060606060606060606060606060606060606060606060606060606060",
+            "from": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "device": "3131313131313131313131313131313131313131313131313131313131313131",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[0],\"at_ms\":1767225600003}}"
+          },
+          {
+            "id": "6161616161616161616161616161616161616161616161616161616161616161",
+            "from": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "device": "3131313131313131313131313131313131313131313131313131313131313131",
+            "body_json": "{\"p2p_only\":true,\"ballot_result\":{\"format\":1,\"message_id\":\"7000000000000000001\",\"counted\":[],\"at_ms\":1767225600001}}"
+          },
+          {
+            "id": "7070707070707070707070707070707070707070707070707070707070707070",
+            "from": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "device": "0101010101010101010101010101010101010101010101010101010101010101",
+            "body_json": "{\"p2p_only\":true,\"ballot_result\":{\"format\":1,\"message_id\":\"7000000000000000001\",\"counted\":[[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",[1]],[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",[2]]],\"at_ms\":1767225600020}}"
+          },
+          {
+            "id": "7171717171717171717171717171717171717171717171717171717171717171",
+            "from": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "device": "0202020202020202020202020202020202020202020202020202020202020202",
+            "body_json": "{\"p2p_only\":true,\"ballot_result\":{\"format\":1,\"message_id\":\"7000000000000000001\",\"counted\":[[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",[1]],[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",[2]],[\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",[0]]],\"at_ms\":1767225600030}}"
+          }
+        ],
+        "closed": true,
+        "counted": [
+          [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            [
+              1
+            ]
+          ],
+          [
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            [
+              2
+            ]
+          ],
+          [
+            "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            [
+              0
+            ]
+          ]
+        ]
+      },
+      {
+        "name": "that close was sent again from another device",
+        "poll": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"Where do we eat?\",\"answers\":[\"Noodles\",\"Rice\",\"Pizza\"]}}",
+        "asker_hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "message_id": "7000000000000000001",
+        "two_people": null,
+        "removed_devices": [
+          "0101010101010101010101010101010101010101010101010101010101010101"
+        ],
+        "envelopes": [
+          {
+            "id": "1010101010101010101010101010101010101010101010101010101010101010",
+            "from": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "device": "0101010101010101010101010101010101010101010101010101010101010101",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[0],\"at_ms\":1767225600001}}"
+          },
+          {
+            "id": "3030303030303030303030303030303030303030303030303030303030303030",
+            "from": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "device": "0202020202020202020202020202020202020202020202020202020202020202",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[1],\"at_ms\":1767225600001}}"
+          },
+          {
+            "id": "2020202020202020202020202020202020202020202020202020202020202020",
+            "from": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "device": "1111111111111111111111111111111111111111111111111111111111111111",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[2],\"at_ms\":1767225600005}}"
+          },
+          {
+            "id": "4040404040404040404040404040404040404040404040404040404040404040",
+            "from": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "device": "1111111111111111111111111111111111111111111111111111111111111111",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[3],\"at_ms\":1767225600006}}"
+          },
+          {
+            "id": "4141414141414141414141414141414141414141414141414141414141414141",
+            "from": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "device": "1111111111111111111111111111111111111111111111111111111111111111",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[0,1],\"at_ms\":1767225600007}}"
+          },
+          {
+            "id": "4242424242424242424242424242424242424242424242424242424242424242",
+            "from": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "device": "1111111111111111111111111111111111111111111111111111111111111111",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":2,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[0],\"at_ms\":1767225600008}}"
+          },
+          {
+            "id": "5050505050505050505050505050505050505050505050505050505050505050",
+            "from": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "device": "2121212121212121212121212121212121212121212121212121212121212121",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[1],\"at_ms\":1767225600002}}"
+          },
+          {
+            "id": "5151515151515151515151515151515151515151515151515151515151515151",
+            "from": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "device": "2121212121212121212121212121212121212121212121212121212121212121",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[],\"at_ms\":1767225600009}}"
+          },
+          {
+            "id": "6060606060606060606060606060606060606060606060606060606060606060",
+            "from": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "device": "3131313131313131313131313131313131313131313131313131313131313131",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[0],\"at_ms\":1767225600003}}"
+          },
+          {
+            "id": "6161616161616161616161616161616161616161616161616161616161616161",
+            "from": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "device": "3131313131313131313131313131313131313131313131313131313131313131",
+            "body_json": "{\"p2p_only\":true,\"ballot_result\":{\"format\":1,\"message_id\":\"7000000000000000001\",\"counted\":[],\"at_ms\":1767225600001}}"
+          },
+          {
+            "id": "7070707070707070707070707070707070707070707070707070707070707070",
+            "from": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "device": "0101010101010101010101010101010101010101010101010101010101010101",
+            "body_json": "{\"p2p_only\":true,\"ballot_result\":{\"format\":1,\"message_id\":\"7000000000000000001\",\"counted\":[[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",[1]],[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",[2]]],\"at_ms\":1767225600020}}"
+          },
+          {
+            "id": "7171717171717171717171717171717171717171717171717171717171717171",
+            "from": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "device": "0202020202020202020202020202020202020202020202020202020202020202",
+            "body_json": "{\"p2p_only\":true,\"ballot_result\":{\"format\":1,\"message_id\":\"7000000000000000001\",\"counted\":[[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",[1]],[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",[2]],[\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",[0]]],\"at_ms\":1767225600030}}"
+          },
+          {
+            "id": "7373737373737373737373737373737373737373737373737373737373737373",
+            "from": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "device": "0303030303030303030303030303030303030303030303030303030303030303",
+            "body_json": "{\"p2p_only\":true,\"ballot_result\":{\"format\":1,\"message_id\":\"7000000000000000001\",\"counted\":[[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",[1]],[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",[2]]],\"at_ms\":1767225600020}}"
+          }
+        ],
+        "closed": true,
+        "counted": [
+          [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            [
+              1
+            ]
+          ],
+          [
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            [
+              2
+            ]
+          ]
+        ]
+      },
+      {
+        "name": "only a close from a device that was removed",
+        "poll": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"Where do we eat?\",\"answers\":[\"Noodles\",\"Rice\",\"Pizza\"]}}",
+        "asker_hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "message_id": "7000000000000000001",
+        "two_people": null,
+        "removed_devices": [
+          "0101010101010101010101010101010101010101010101010101010101010101"
+        ],
+        "envelopes": [
+          {
+            "id": "1010101010101010101010101010101010101010101010101010101010101010",
+            "from": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "device": "0101010101010101010101010101010101010101010101010101010101010101",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[0],\"at_ms\":1767225600001}}"
+          },
+          {
+            "id": "3030303030303030303030303030303030303030303030303030303030303030",
+            "from": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "device": "0202020202020202020202020202020202020202020202020202020202020202",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[1],\"at_ms\":1767225600001}}"
+          },
+          {
+            "id": "2020202020202020202020202020202020202020202020202020202020202020",
+            "from": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "device": "1111111111111111111111111111111111111111111111111111111111111111",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[2],\"at_ms\":1767225600005}}"
+          },
+          {
+            "id": "4040404040404040404040404040404040404040404040404040404040404040",
+            "from": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "device": "1111111111111111111111111111111111111111111111111111111111111111",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[3],\"at_ms\":1767225600006}}"
+          },
+          {
+            "id": "4141414141414141414141414141414141414141414141414141414141414141",
+            "from": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "device": "1111111111111111111111111111111111111111111111111111111111111111",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[0,1],\"at_ms\":1767225600007}}"
+          },
+          {
+            "id": "4242424242424242424242424242424242424242424242424242424242424242",
+            "from": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "device": "1111111111111111111111111111111111111111111111111111111111111111",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":2,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[0],\"at_ms\":1767225600008}}"
+          },
+          {
+            "id": "5050505050505050505050505050505050505050505050505050505050505050",
+            "from": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "device": "2121212121212121212121212121212121212121212121212121212121212121",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[1],\"at_ms\":1767225600002}}"
+          },
+          {
+            "id": "5151515151515151515151515151515151515151515151515151515151515151",
+            "from": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "device": "2121212121212121212121212121212121212121212121212121212121212121",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[],\"at_ms\":1767225600009}}"
+          },
+          {
+            "id": "6060606060606060606060606060606060606060606060606060606060606060",
+            "from": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "device": "3131313131313131313131313131313131313131313131313131313131313131",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[0],\"at_ms\":1767225600003}}"
+          },
+          {
+            "id": "6161616161616161616161616161616161616161616161616161616161616161",
+            "from": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "device": "3131313131313131313131313131313131313131313131313131313131313131",
+            "body_json": "{\"p2p_only\":true,\"ballot_result\":{\"format\":1,\"message_id\":\"7000000000000000001\",\"counted\":[],\"at_ms\":1767225600001}}"
+          },
+          {
+            "id": "7070707070707070707070707070707070707070707070707070707070707070",
+            "from": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "device": "0101010101010101010101010101010101010101010101010101010101010101",
+            "body_json": "{\"p2p_only\":true,\"ballot_result\":{\"format\":1,\"message_id\":\"7000000000000000001\",\"counted\":[[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",[1]],[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",[2]]],\"at_ms\":1767225600020}}"
+          }
+        ],
+        "closed": true,
+        "counted": [
+          [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            [
+              1
+            ]
+          ],
+          [
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            [
+              2
+            ]
+          ]
+        ]
+      },
+      {
+        "name": "two closes at one time",
+        "poll": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"Where do we eat?\",\"answers\":[\"Noodles\",\"Rice\",\"Pizza\"]}}",
+        "asker_hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "message_id": "7000000000000000001",
+        "two_people": null,
+        "removed_devices": [],
+        "envelopes": [
+          {
+            "id": "1010101010101010101010101010101010101010101010101010101010101010",
+            "from": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "device": "0101010101010101010101010101010101010101010101010101010101010101",
+            "body_json": "{\"p2p_only\":true,\"ballot_result\":{\"format\":1,\"message_id\":\"7000000000000000001\",\"counted\":[[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",[1]]],\"at_ms\":1767225600000}}"
+          },
+          {
+            "id": "1111111111111111111111111111111111111111111111111111111111111111",
+            "from": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "device": "0202020202020202020202020202020202020202020202020202020202020202",
+            "body_json": "{\"p2p_only\":true,\"ballot_result\":{\"format\":1,\"message_id\":\"7000000000000000001\",\"counted\":[[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",[0]]],\"at_ms\":1767225600000}}"
+          }
+        ],
+        "closed": true,
+        "counted": [
+          [
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            [
+              0
+            ]
+          ]
+        ]
+      },
+      {
+        "name": "a close that names someone unknown",
+        "poll": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"Where do we eat?\",\"answers\":[\"Noodles\",\"Rice\",\"Pizza\"]}}",
+        "asker_hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "message_id": "7000000000000000001",
+        "two_people": null,
+        "removed_devices": [],
+        "envelopes": [
+          {
+            "id": "1010101010101010101010101010101010101010101010101010101010101010",
+            "from": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "device": "0101010101010101010101010101010101010101010101010101010101010101",
+            "body_json": "{\"p2p_only\":true,\"ballot_result\":{\"format\":1,\"message_id\":\"7000000000000000001\",\"counted\":[[\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",[2]]],\"at_ms\":1767225600000}}"
+          }
+        ],
+        "closed": true,
+        "counted": [
+          [
+            "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            [
+              2
+            ]
+          ]
+        ]
+      },
+      {
+        "name": "the same in a 1:1 chat",
+        "poll": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"Where do we eat?\",\"answers\":[\"Noodles\",\"Rice\",\"Pizza\"]}}",
+        "asker_hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "message_id": "7000000000000000001",
+        "two_people": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        ],
+        "removed_devices": [],
+        "envelopes": [
+          {
+            "id": "1010101010101010101010101010101010101010101010101010101010101010",
+            "from": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "device": "0101010101010101010101010101010101010101010101010101010101010101",
+            "body_json": "{\"p2p_only\":true,\"ballot_result\":{\"format\":1,\"message_id\":\"7000000000000000001\",\"counted\":[[\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",[2]]],\"at_ms\":1767225600000}}"
+          },
+          {
+            "id": "2020202020202020202020202020202020202020202020202020202020202020",
+            "from": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "device": "1111111111111111111111111111111111111111111111111111111111111111",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[0],\"at_ms\":1767225600000}}"
+          }
+        ],
+        "closed": false,
+        "counted": [
+          [
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            [
+              0
+            ]
+          ]
+        ]
+      },
+      {
+        "name": "a close with a pick that can't be",
+        "poll": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"Where do we eat?\",\"answers\":[\"Noodles\",\"Rice\",\"Pizza\"]}}",
+        "asker_hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "message_id": "7000000000000000001",
+        "two_people": null,
+        "removed_devices": [],
+        "envelopes": [
+          {
+            "id": "1010101010101010101010101010101010101010101010101010101010101010",
+            "from": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "device": "0101010101010101010101010101010101010101010101010101010101010101",
+            "body_json": "{\"p2p_only\":true,\"ballot_result\":{\"format\":1,\"message_id\":\"7000000000000000001\",\"counted\":[[\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",[0,1]]],\"at_ms\":1767225600000}}"
+          },
+          {
+            "id": "2020202020202020202020202020202020202020202020202020202020202020",
+            "from": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "device": "1111111111111111111111111111111111111111111111111111111111111111",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[0],\"at_ms\":1767225600000}}"
+          }
+        ],
+        "closed": false,
+        "counted": [
+          [
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            [
+              0
+            ]
+          ]
+        ]
+      },
+      {
+        "name": "votes at the greatest time",
+        "poll": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"Where do we eat?\",\"answers\":[\"Noodles\",\"Rice\",\"Pizza\"]}}",
+        "asker_hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "message_id": "7000000000000000001",
+        "two_people": null,
+        "removed_devices": [],
+        "envelopes": [
+          {
+            "id": "2020202020202020202020202020202020202020202020202020202020202020",
+            "from": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "device": "1111111111111111111111111111111111111111111111111111111111111111",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[0],\"at_ms\":253402300799999}}"
+          },
+          {
+            "id": "2121212121212121212121212121212121212121212121212121212121212121",
+            "from": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "device": "1111111111111111111111111111111111111111111111111111111111111111",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[2],\"at_ms\":253402300799999}}"
+          }
+        ],
+        "closed": false,
+        "counted": [
+          [
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            [
+              2
+            ]
+          ]
+        ]
+      },
+      {
+        "name": "several answers",
+        "poll": "{\"text\":\"\ud83d\uddf3 Where do we eat?\\n1) Noodles\\n2) Rice\\n3) Pizza\\n\\nVoting needs a newer version of the app.\",\"p2p_only\":true,\"ballot\":{\"format\":1,\"ask\":\"Where do we eat?\",\"answers\":[\"Noodles\",\"Rice\",\"Pizza\"],\"pick_many\":true}}",
+        "asker_hex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "message_id": "7000000000000000001",
+        "two_people": null,
+        "removed_devices": [],
+        "envelopes": [
+          {
+            "id": "1010101010101010101010101010101010101010101010101010101010101010",
+            "from": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "device": "0101010101010101010101010101010101010101010101010101010101010101",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[2,0],\"at_ms\":1767225600000}}"
+          },
+          {
+            "id": "2020202020202020202020202020202020202020202020202020202020202020",
+            "from": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "device": "1111111111111111111111111111111111111111111111111111111111111111",
+            "body_json": "{\"p2p_only\":true,\"ballot_choice\":{\"format\":1,\"asker_hex\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"message_id\":\"7000000000000000001\",\"picks\":[1],\"at_ms\":1767225600000}}"
+          }
+        ],
+        "closed": false,
+        "counted": [
+          [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            [
+              0,
+              2
+            ]
+          ],
+          [
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            [
+              1
+            ]
+          ]
+        ]
+      }
+    ]
+  },
   "own_pins": {
     "input": "alice's device 1 (the alice keys) seals own-device notes (\u00a77.1) to her device 2 (sign seed 04 x 32, enc sk 05 x 32) and the account-sync key; note n has hlc T0+1000+n, random_id 500+n, CEK (70+n) x 32, payload nonce (80+n) x 12, wraps ((90+n) x 32, (a0+n) x 12) and ((b0+n) x 32, (c0+n) x 12). The last one is sealed by bob's device into alice's own conversation. Device 2 applies them in order at now_ms.",
     "now_ms": 1767229200000,

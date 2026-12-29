@@ -53,6 +53,18 @@ pub fn plain(e: veasna_core::Error) -> VeasnaError {
         E::NotAContact => "You can write to this person once they accept your request.".into(),
         E::Blocked => "You blocked this person.".into(),
         E::EmojiInName => "Names can't contain emoji.".into(),
+        E::Invalid("a poll has 2 to 10 answers") => "Write 2 to 10 answers.".into(),
+        E::Invalid("two answers are the same") => "Two answers are the same. Change one of them.".into(),
+        E::Invalid("the question or an answer is too long") => {
+            "Use a shorter question or shorter answers.".into()
+        }
+        E::Invalid("the poll is closed") => "This poll is closed.".into(),
+        E::StillReading => "Older messages are still being read. Try again later.".into(),
+        E::Invalid("a poll can't be changed") => "A poll can't be changed. Make a new one.".into(),
+        E::Invalid("this vote can't be changed any more") => "This vote can't be changed any more.".into(),
+        E::Invalid(what) if what.starts_with("more than 200 people voted") => {
+            "More than 200 people voted, so this poll can't be closed.".into()
+        }
         E::Invalid(what) if what.contains("empty") => "Write something first.".into(),
         E::Invalid(what) if what.contains("not blocked") => "They aren't blocked.".into(),
         E::Invalid(what) if what.contains("name") => "Use a shorter name.".into(),
@@ -1057,6 +1069,53 @@ impl Messenger {
         Ok(())
     }
 
+    /// Whether to offer making a poll in this chat: the other side's app shows polls, or in a group that of
+    /// at least one other member.
+    pub async fn can_show_polls(&self, root_hex: String) -> Res<bool> {
+        self.node().await?.core().can_show_polls(&root_of(&root_hex)?).map_err(plain)
+    }
+
+    /// Sends a poll to a contact or group (PROTOCOL §4.9). Answers left empty are skipped.
+    pub async fn create_poll(
+        &self,
+        root_hex: String,
+        question: String,
+        answers: Vec<String>,
+        several: bool,
+        reply_to: Option<i64>,
+    ) -> Res<MessageView> {
+        let node = self.node().await?;
+        let m = node
+            .core()
+            .create_poll(&root_of(&root_hex)?, &question, &answers, several, reply_to, now())
+            .map_err(plain)?;
+        node.kick();
+        Ok(m.into())
+    }
+
+    /// Votes in the poll of this message, by the numbers of the answers from 0. None takes the vote back.
+    pub async fn vote(&self, env_id: String, picks: Vec<u32>) -> Res<()> {
+        let node = self.node().await?;
+        node.core().vote(&env_id, &picks, now()).map_err(plain)?;
+        node.kick();
+        Ok(())
+    }
+
+    /// Closes a poll we made, for good. Show the person the result first: it stays as it is now.
+    /// Soon after an update a poll from before it may have to wait until older messages are read.
+    pub async fn close_poll(&self, env_id: String) -> Res<()> {
+        let node = self.node().await?;
+        node.core().close_poll(&env_id, now()).map_err(plain)?;
+        node.kick();
+        Ok(())
+    }
+
+    /// Says that this app shows polls. An app with the screens for them calls it at every start; until
+    /// then others see that this person can't vote yet.
+    pub async fn set_shows_polls(&self, shows: bool) -> Res<()> {
+        self.node().await?.core().set_shows_polls(shows).map_err(plain)
+    }
+
     /// Sends a file the person picked. `mime_type` from the system, or empty to guess.
     pub async fn send_file(
         &self,
@@ -1348,6 +1407,9 @@ impl Messenger {
             if m.file.is_some() {
                 // The same blobs and key: no copy of the file in memory (§5).
                 c.forward_file(message_id, &root, now()).map_err(plain)?;
+            } else if m.poll.is_some() {
+                // A new poll, without the votes (§4.9).
+                c.forward_poll(&m.env_id, &root, now()).map_err(plain)?;
             } else {
                 c.send_text(&root, &m.text, None, now()).map_err(plain)?;
             }
@@ -1750,6 +1812,8 @@ mod tests {
     #[test]
     fn plain_words_and_mime_types() {
         assert!(plain(veasna_core::Error::NotAContact).to_string().contains("accept"));
+        let reading = plain(veasna_core::Error::StillReading).to_string();
+        assert_eq!(reading, "Older messages are still being read. Try again later.");
         assert_eq!(mime_of("Photo.JPG"), "image/jpeg");
         assert_eq!(mime_of("x.exe"), "application/octet-stream");
     }

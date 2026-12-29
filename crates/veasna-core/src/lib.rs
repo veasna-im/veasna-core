@@ -29,6 +29,7 @@ mod own_sync;
 mod pages;
 mod people;
 mod pins;
+mod polls;
 mod wallpaper;
 pub use names::{DirSettings, NameView};
 pub use own_name::check_own_name;
@@ -70,10 +71,15 @@ pub use own::OwnDevice;
 pub use own_sync::{SyncAnswer, SyncOpening, SyncRest, SyncRound, SyncTaken};
 pub use pages::MessagePage;
 pub use people::{AvatarChange, Person, Reputation};
+pub use polls::{Poll, PollAnswer, PollVoter};
 pub use removal::Removal;
 pub use search::SearchHit;
 pub use send_file::send_file_from;
 pub use store::Store;
+
+// So the helpers in tests/common also work inside the crate.
+#[cfg(test)]
+extern crate self as veasna_core;
 
 use group_wait::{Got, How, Route};
 use rusqlite::{OptionalExtension, params};
@@ -173,6 +179,8 @@ pub struct Message {
     pub random_id: i64,
     pub outgoing: bool,
     pub hlc_ms: i64,
+    /// What was written. Of a poll only its question, so a list, a search result, a quote and a
+    /// notification can show this as it is.
     pub text: String,
     /// The local id of the message this one answers, when it is on this device. (The wire
     /// carries that message's `random_id`, PROTOCOL §4.5.)
@@ -204,6 +212,9 @@ pub struct Message {
     /// A sticker message: the checked reference; its `text` is the sticker's emoji (§5.6).
     #[serde(default)]
     pub sticker: Option<veasna_proto::sticker::Sticker>,
+    /// A poll with its votes (§4.9).
+    #[serde(default)]
+    pub poll: Option<Box<Poll>>,
 }
 
 /// What a voice message adds to its file (§5.1).
@@ -902,6 +913,25 @@ impl Core {
         if self.is_group(to)? {
             return self.send_group(to, kind, body, chat_item, now_ms);
         }
+        let conv = dm_conv_uid(&self.root(), to);
+        let (env, devices) = self.seal_to_contact(to, kind, body, ttl_ms, now_ms)?;
+        self.queue(&env, &conv, &devices, now_ms)?;
+        if chat_item {
+            let me = self.root();
+            self.apply(&me, &conv, &env, body, true, now_ms)?;
+        }
+        Ok(env)
+    }
+
+    /// Seals `body` for a contact and our other devices. Returns the devices it goes to.
+    fn seal_to_contact(
+        &self,
+        to: &PublicKey,
+        kind: Kind,
+        body: &Body,
+        ttl_ms: i64,
+        now_ms: i64,
+    ) -> Result<(Envelope, Vec<DeviceCert>)> {
         let me = self.root();
         let theirs = self.devices_of(to, now_ms)?;
         let mine: Vec<DeviceCert> = self
@@ -919,10 +949,9 @@ impl Core {
         let pq: Vec<(PublicKey, &[u8])> = pq.iter().map(|(k, ek)| (*k, ek.as_slice())).collect();
         let hlc = self.next_hlc(now_ms)?;
         let body_json = body.to_json();
-        let conv = dm_conv_uid(&me, to);
         let env = envelope::seal(&Seal {
             kind,
-            conv_uid: conv,
+            conv_uid: dm_conv_uid(&me, to),
             mailbox_tag: mailbox_tag(to),
             hlc_ms: hlc,
             random_id: random_i64(),
@@ -934,22 +963,7 @@ impl Core {
             pq_keys: &pq,
             pq_signer: Some(self.pq_signer()),
         })?;
-        let tx = self.store.db.unchecked_transaction()?;
-        tx.execute(
-            "INSERT OR IGNORE INTO envelopes (env_id, conv, hlc_ms, json) VALUES (?1, ?2, ?3, ?4)",
-            params![env.id, &conv[..], hlc, env.to_json()],
-        )?;
-        for c in theirs.iter().chain(mine.iter()) {
-            tx.execute(
-                "INSERT OR IGNORE INTO outbox (env_id, device_sign, root, expires_at_ms) VALUES (?1, ?2, ?3, ?4)",
-                params![env.id, &c.device_sign_pub[..], &c.user_root_pub[..], now_ms + OUTBOX_TTL_MS],
-            )?;
-        }
-        tx.commit()?;
-        if chat_item {
-            self.apply(&me, &conv, &env, body, true, now_ms)?;
-        }
-        Ok(env)
+        Ok((env, theirs.into_iter().chain(mine).collect()))
     }
 
     /// Sends a text message to an approved contact.
@@ -964,21 +978,7 @@ impl Core {
             return Err(Error::Invalid("empty message"));
         }
         self.require_approved(to)?;
-        // The apps name the answered message by its local id; the reply carries its random_id
-        // (PROTOCOL §4.5), the one name every device and Nokor IM know it by.
-        let conv = self.conv_of(to)?;
-        let reply_to_id = match reply_to_id {
-            Some(local) => self
-                .store
-                .db
-                .query_row(
-                    "SELECT random_id FROM messages WHERE id = ?1 AND conv = ?2",
-                    params![local, &conv[..]],
-                    |r| r.get::<_, i64>(0),
-                )
-                .optional()?,
-            None => None,
-        };
+        let reply_to_id = self.wire_reply(to, reply_to_id)?;
         // A long text (a pasted log, say) goes as several messages in order, the reply on the first.
         let mut first = None;
         for (n, part) in
@@ -996,6 +996,9 @@ impl Core {
     /// Edits one of our own messages.
     pub fn edit_text(&mut self, to: &PublicKey, env_id: &str, text: &str, now_ms: i64) -> Result<()> {
         self.require_approved(to)?;
+        if self.poll_of(env_id)?.is_some() {
+            return Err(Error::Invalid("a poll can't be changed"));
+        }
         let body = Body {
             text: Some(text.into()),
             edit_target_id: Some(self.target_ref(env_id)?),
@@ -1029,6 +1032,22 @@ impl Core {
         };
         self.send(to, Kind::Reaction, &body, true, now_ms)?;
         Ok(())
+    }
+
+    /// The apps name the answered message by its local id; the reply carries its random_id
+    /// (PROTOCOL §4.5), the one name every device and Nokor IM know it by.
+    fn wire_reply(&self, to: &PublicKey, local_id: Option<i64>) -> Result<Option<i64>> {
+        let Some(local_id) = local_id else { return Ok(None) };
+        let conv = self.conv_of(to)?;
+        Ok(self
+            .store
+            .db
+            .query_row(
+                "SELECT random_id FROM messages WHERE id = ?1 AND conv = ?2",
+                params![local_id, &conv[..]],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 
     /// What an edit, delete or reaction names its message by on the wire (PROTOCOL §4.5): the
@@ -1136,7 +1155,10 @@ impl Core {
         let mut body = Body::parse(&opened.body_json);
         // ML-DSA attestations prove themselves (§2.4.1): take them before the pins are checked,
         // so a new device's own record can let it through.
-        if !self.is_blocked(&sender)? && self.take_pq_records(&opened.sender_cert, &body, clock, now_ms)? {
+        if !body.is_ballot_note()
+            && !self.is_blocked(&sender)?
+            && self.take_pq_records(&opened.sender_cert, &body, clock, now_ms)?
+        {
             self.store.db.execute(
                 "INSERT OR IGNORE INTO envelopes (env_id, conv, hlc_ms, json) VALUES (?1, ?2, ?3, ?4)",
                 params![env.id, &opened.conv_uid[..], opened.hlc_ms, env.to_json()],
@@ -1255,10 +1277,19 @@ impl Core {
         if !history || self.held_cert(&opened.sender_cert.device_sign_pub)?.is_some() {
             self.store_cert(&opened.sender_cert)?;
         }
+        // A vote or a close (§4.9). Kept before the envelope: a restart in between loses nothing.
+        let ballot = if sender == me || state == Some(ContactState::Approved) {
+            self.take_ballot_note(&opened, &opened.conv_uid, &body)?
+        } else {
+            None
+        };
         self.store.db.execute(
             "INSERT OR IGNORE INTO envelopes (env_id, conv, hlc_ms, json) VALUES (?1, ?2, ?3, ?4)",
             params![env.id, &opened.conv_uid[..], opened.hlc_ms, env.to_json()],
         )?;
+        if let Some(event) = ballot {
+            return Ok(event);
+        }
         let peer_hex = hex::encode(peer);
         // Notes.
         if opened.kind == Kind::Edit && body.edit_target_id.is_none() {
@@ -1464,7 +1495,7 @@ impl Core {
         Ok(self.store.meta("own_relays")?.and_then(|v| serde_json::from_slice(&v).ok()).unwrap_or_default())
     }
 
-    fn peer_of_conv(&self, conv: &[u8; 32]) -> Result<Option<PublicKey>> {
+    pub(crate) fn peer_of_conv(&self, conv: &[u8; 32]) -> Result<Option<PublicKey>> {
         if self.knows_group(conv)? {
             return Ok(Some(*conv));
         }
@@ -1499,7 +1530,12 @@ impl Core {
                     params![&conv[..], &sender[..], env.random_id, env.id, outgoing, env.hlc_ms, body.text.clone().unwrap_or_default(), body.to_json()],
                 )?;
                 if n == 0 {
-                    return Ok(Event::Duplicate);
+                    // One message per id. Of two polls with one id, every app shows the same (§4.9).
+                    return Ok(if self.keep_poll(sender, conv, env, body)? {
+                        Event::MessageUpdated { contact_hex, env_id: env.id.clone() }
+                    } else {
+                        Event::Duplicate
+                    });
                 }
                 let message_id = self.store.db.last_insert_rowid();
                 if self.apply_early(sender, conv, env, now_ms)? {
@@ -1550,6 +1586,7 @@ impl Core {
             sender_name: body.sender_name.clone().unwrap_or_default(),
             album_id: 0,
             sticker: stickers::sticker_info(&body),
+            poll: None,
         })
     }
 
@@ -1610,6 +1647,12 @@ impl Core {
             })?
             .filter_map(|r| r.ok())
             .collect();
+        drop(st);
+        m.poll = self.poll_of(&m.env_id)?.map(Box::new);
+        if let Some(p) = &m.poll {
+            // The stored text has the answers too, and a line for apps without polls.
+            m.text = p.question.clone();
+        }
         Ok(m)
     }
 

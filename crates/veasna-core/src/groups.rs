@@ -953,7 +953,13 @@ impl Core {
     }
 
     /// Keeps an envelope we sent and queues it for each of `devices`.
-    fn queue(&mut self, env: &Envelope, conv: &[u8; 32], devices: &[DeviceCert], now_ms: i64) -> Result<()> {
+    pub(crate) fn queue(
+        &mut self,
+        env: &Envelope,
+        conv: &[u8; 32],
+        devices: &[DeviceCert],
+        now_ms: i64,
+    ) -> Result<()> {
         let tx = self.store.db.unchecked_transaction()?;
         self.queue_rows(env, conv, devices, now_ms)?;
         tx.commit()?;
@@ -961,7 +967,13 @@ impl Core {
     }
 
     /// [`Core::queue`], in the caller's transaction.
-    fn queue_rows(&self, env: &Envelope, conv: &[u8; 32], devices: &[DeviceCert], now_ms: i64) -> Result<()> {
+    pub(crate) fn queue_rows(
+        &self,
+        env: &Envelope,
+        conv: &[u8; 32],
+        devices: &[DeviceCert],
+        now_ms: i64,
+    ) -> Result<()> {
         let db = &self.store.db;
         db.execute(
             "INSERT OR IGNORE INTO envelopes (env_id, conv, hlc_ms, json) VALUES (?1, ?2, ?3, ?4)",
@@ -1017,7 +1029,7 @@ impl Core {
     }
 
     /// Seals `body` with the group's key. Returns the devices it goes to, and the body as sent.
-    fn seal_to_group(
+    pub(crate) fn seal_to_group(
         &self,
         uid: &[u8; 32],
         kind: Kind,
@@ -1345,15 +1357,21 @@ impl Core {
             self.store_cert(&opened.sender_cert)?;
         }
         self.heard(&sender, opened.hlc_ms, now_ms)?;
+        let body = Body::parse(&opened.body_json);
+        // Votes and closes count in old notes too (§7.2.1). Kept before the envelope: a restart in between
+        // loses nothing.
+        let ballot = self.take_ballot_note(&opened, &uid, &body)?;
         self.store.db.execute(
             "INSERT OR IGNORE INTO envelopes (env_id, conv, hlc_ms, json) VALUES (?1, ?2, ?3, ?4)",
             params![env.id, &uid[..], opened.hlc_ms, env.to_json()],
         )?;
-        let body = Body::parse(&opened.body_json);
         if let Some(name) = body.sender_name.as_deref().filter(|n| !n.is_empty())
             && sender != self.root()
         {
             self.keep_group_name(&sender, name, !history)?;
+        }
+        if let Some(event) = ballot {
+            return Ok(Got::Taken(event));
         }
         if opened.kind == Kind::Edit && body.edit_target_id.is_none() {
             if how.notes_count() {

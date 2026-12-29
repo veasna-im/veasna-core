@@ -1228,6 +1228,107 @@ fn group_reads() {
     assert_eq!(Body::note(|b| b.group_reads = Some(vec![read])).to_json(), json);
 }
 
+/// §4.9: which bodies hold a poll, a vote or a close.
+#[test]
+fn ballots() {
+    use veasna_proto::ballot::Ballot;
+    use veasna_proto::body::Body;
+    let v = &v()["ballots"];
+    for p in v["polls"].as_array().expect("polls") {
+        let json = p["body_json"].as_str().expect("body");
+        let body = Body::parse(json);
+        assert_eq!(body.ballot.is_some(), p["valid"], "{}", p["name"]);
+        // Whatever is in it, the message and its text stay.
+        let raw: Value = serde_json::from_str(json).expect("json");
+        assert_eq!(body.text.as_deref(), raw["text"].as_str(), "{}", p["name"]);
+        assert_eq!(body.p2p_only, Some(true), "{}", p["name"]);
+        // Stored and read again it is the same.
+        assert_eq!(Body::parse(&body.to_json()).ballot, body.ballot, "{}", p["name"]);
+    }
+    let answers = ["Noodles", "Rice", "Pizza"].map(String::from);
+    let ballot = Ballot::new("Where do we eat?", &answers, false).expect("valid");
+    assert_eq!(ballot.text(), v["text"].as_str().expect("text"));
+    let ours: Value = serde_json::from_str(&Body::poll(ballot, None).to_json()).expect("json");
+    let first: Value =
+        serde_json::from_str(v["polls"][0]["body_json"].as_str().expect("body")).expect("json");
+    assert_eq!(ours, first);
+    for n in v["notes"].as_array().expect("notes") {
+        let json = n["body_json"].as_str().expect("body");
+        let body = Body::parse(json);
+        assert_eq!(body.is_ballot_note(), n["valid"].as_bool().expect("valid"), "{}", n["name"]);
+        if body.is_ballot_note() {
+            let ours: Value = serde_json::from_str(&body.to_json()).expect("json");
+            assert_eq!(ours, serde_json::from_str::<Value>(json).expect("json"), "{}", n["name"]);
+        }
+    }
+}
+
+/// §4.9: something unreadable in one of the fields makes that field absent. The text stays.
+#[test]
+fn unreadable_ballots_never_cost_the_text() {
+    use veasna_proto::body::Body;
+    let v = v();
+    let list = v["ballots"]["unreadable"].as_array().expect("unreadable");
+    assert_eq!(list.len(), 10);
+    for u in list {
+        let body = Body::parse(u["body_json"].as_str().expect("body"));
+        assert_eq!(body.text.as_deref(), u["text"].as_str(), "{}", u["name"]);
+        assert_eq!(body.p2p_only, Some(true), "{}", u["name"]);
+        assert!(body.ballot.is_none() && !body.is_ballot_note(), "{}", u["name"]);
+    }
+    // One level less can be read, and unknown fields inside are ignored.
+    let deep = list.iter().find(|u| u["name"].as_str().is_some_and(|n| n.starts_with("poll: nested")));
+    let deep = deep.and_then(|u| u["body_json"].as_str()).expect("nested");
+    let less = deep.replacen("[[", "[", 1).replacen("]]", "]", 1);
+    assert!(Body::parse(&less).ballot.is_some());
+    // Far deeper than any stack.
+    let far = deep.replacen("[[", &"[".repeat(20_000), 1).replacen("]]", &"]".repeat(20_000), 1);
+    let body = Body::parse(&far);
+    assert_eq!((body.text.as_deref(), body.ballot), (Some("hello"), None));
+}
+
+/// §4.9: sets of envelopes give the counted result, from each of them on and in both directions.
+#[test]
+fn ballots_count_in_every_order() {
+    use veasna_proto::body::Body;
+    for case in v()["ballots"]["count"].as_array().expect("count") {
+        let str_of = |v: &Value| v.as_str().expect("string").to_owned();
+        let name = str_of(&case["name"]);
+        let ballot = Body::parse(&str_of(&case["poll"])).ballot.expect("poll");
+        let (asker, message_id) = (str_of(&case["asker_hex"]), str_of(&case["message_id"]));
+        let two: Option<[String; 2]> = case["two_people"].as_array().map(|t| [str_of(&t[0]), str_of(&t[1])]);
+        let removed: Vec<String> =
+            case["removed_devices"].as_array().expect("removed").iter().map(str_of).collect();
+        let want: Vec<(String, Vec<u32>)> = serde_json::from_value(case["counted"].clone()).expect("counted");
+        let mut all: Vec<&Value> = case["envelopes"].as_array().expect("envelopes").iter().collect();
+        for turn in 0..all.len() * 2 {
+            all.rotate_left(1);
+            if turn == case["envelopes"].as_array().map_or(0, Vec::len) {
+                all.reverse();
+            }
+            let (mut votes, mut closes) = (Vec::new(), Vec::new());
+            for e in &all {
+                let body = Body::parse(&str_of(&e["body_json"]));
+                let from = str_of(&e["from"]);
+                if let Some(c) = body.ballot_choice.filter(|c| c.asker_hex == asker) {
+                    assert_eq!(c.message_id, message_id);
+                    votes.push((from.clone(), str_of(&e["id"]), c));
+                }
+                if let Some(r) = body.ballot_result.filter(|_| from == asker) {
+                    closes.push((removed.contains(&str_of(&e["device"])), r));
+                }
+            }
+            let close = ballot.best_close(closes.iter().map(|(gone, r)| (*gone, r)), two.as_ref());
+            assert_eq!(close.is_some(), case["closed"], "{name}");
+            let got = match close {
+                Some((_, r)) => r.counted.clone(),
+                None => ballot.count(votes.iter().map(|(w, id, c)| (w.as_str(), id.as_str(), c))),
+            };
+            assert_eq!(got, want, "{name}, turn {turn}");
+        }
+    }
+}
+
 #[test]
 fn group_approvals() {
     use veasna_proto::body::Body;

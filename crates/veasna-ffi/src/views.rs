@@ -181,6 +181,7 @@ pub struct MessageView {
     pub env_id: String,
     pub outgoing: bool,
     pub hlc_ms: i64,
+    /// Of a poll only its question: a chat list, a search result and a quote show it as it is.
     pub text: String,
     pub reply_to_id: Option<i64>,
     pub edited: bool,
@@ -202,6 +203,77 @@ pub struct MessageView {
     pub album_id: i64,
     /// A sticker message (its `text` is the emoji, shown until the file is here).
     pub sticker: Option<StickerView>,
+    /// A poll (PROTOCOL §4.9). The chat shows this and not the `text`.
+    pub poll: Option<PollView>,
+}
+
+/// A poll with its votes, or once it is closed with its result.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PollView {
+    pub question: String,
+    /// Several answers may be chosen.
+    pub several: bool,
+    pub answers: Vec<PollAnswerView>,
+    /// How many people's votes count.
+    pub people: u32,
+    pub closed: bool,
+    /// Voting, changing the vote and taking it back are possible (`vote`). Before the first vote, say
+    /// that everyone here can see it.
+    pub can_vote: bool,
+    /// We made it and may close it (`close_poll`).
+    pub can_close: bool,
+    /// Closed, and our vote isn't in the result.
+    pub my_vote_missing: bool,
+    /// Closed, and the result has another vote of ours.
+    pub my_vote_differs: bool,
+    /// Open, and nobody can close it: who made it isn't in the group any more.
+    pub author_gone: bool,
+    /// Closed, and the result has votes of people who aren't in the group any more.
+    pub includes_left: bool,
+    /// Someone here has an app that isn't known to support polls.
+    pub some_cannot_vote: bool,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PollAnswerView {
+    pub text: String,
+    /// We chose it.
+    pub mine: bool,
+    pub voters: Vec<PollVoterView>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PollVoterView {
+    pub root_hex: String,
+    pub name: String,
+}
+
+impl From<veasna_core::Poll> for PollView {
+    fn from(p: veasna_core::Poll) -> Self {
+        let voter = |v: veasna_core::PollVoter| PollVoterView { root_hex: v.root_hex, name: v.name };
+        Self {
+            question: p.question,
+            several: p.several,
+            answers: p
+                .answers
+                .into_iter()
+                .map(|a| PollAnswerView {
+                    text: a.text,
+                    mine: a.mine,
+                    voters: a.voters.into_iter().map(voter).collect(),
+                })
+                .collect(),
+            people: p.people,
+            closed: p.closed,
+            can_vote: p.can_vote,
+            can_close: p.can_close,
+            my_vote_missing: p.my_vote_missing,
+            my_vote_differs: p.my_vote_differs,
+            author_gone: p.author_gone,
+            includes_left: p.includes_left,
+            some_cannot_vote: p.some_cannot_vote,
+        }
+    }
 }
 
 /// A group chat (PROTOCOL §4.8). Its `uid_hex` stands wherever a chat takes a `root_hex`.
@@ -362,6 +434,7 @@ impl From<veasna_core::Message> for MessageView {
             sender_name: m.sender_name,
             album_id: m.album_id,
             sticker: m.sticker.map(Into::into),
+            poll: m.poll.map(|p| (*p).into()),
         }
     }
 }

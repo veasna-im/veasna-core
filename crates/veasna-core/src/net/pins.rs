@@ -1,6 +1,6 @@
 //! Sends pins (PROTOCOL §7.4) and read marks of groups (§7.2.2) to the account's other devices:
 //! marked rows leave within about 3 s, and a pins snapshot is asked for at most once a day. Also
-//! tells the app when devices wait for groups (§7.2.3).
+//! tells the app when devices wait for groups (§7.2.3), and does the work on polls (§4.9).
 
 use super::{Node, now_ms};
 use std::sync::Arc;
@@ -38,6 +38,19 @@ impl Node {
                 Ok(true) => self.kick(),
                 // The marks stay and go with the next try.
                 Err(e) => tracing::debug!("read marks of groups: {e}"),
+            }
+            // Votes held back for a moment, closes to send again, and polls from before the update (§4.9).
+            let polls = self.core().ballot_tasks(now_ms());
+            match polls {
+                Ok((events, sent)) => {
+                    events.into_iter().for_each(|ev| {
+                        let _ = self.events.send(ev);
+                    });
+                    if sent {
+                        self.kick();
+                    }
+                }
+                Err(e) => tracing::debug!("polls: {e}"),
             }
             let asks = self.core().check_group_devices(now_ms());
             match asks {

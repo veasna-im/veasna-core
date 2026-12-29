@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::Store;
+use veasna_proto::ballot::Ballot;
 use veasna_proto::envelope::{self, Kind, Seal};
 use veasna_proto::group::{GroupEvent, GroupSeal, seal_group};
 use veasna_proto::group_admin::GroupRemoved;
@@ -1469,4 +1470,55 @@ fn only_a_device_from_the_words_looks_back() {
     phone.store.db.execute("DELETE FROM meta WHERE k = ?1", params![META_SINCE]).expect("before");
     phone.first_basis().expect("update");
     assert_eq!(phone.group_row(&UID).expect("row").expect("held").basis, PROVED);
+}
+
+/// Polls: read at once, and nothing about them is sent before the answer, by a tap or by the timer.
+#[test]
+fn polls_in_a_group_wait_for_the_answer_too() {
+    let mut w = world();
+    let (a, real) = (w.a.id(), w.real());
+    give(&mut w.n, &a, real);
+    let places = ["Here", "There"].map(String::from);
+    let env = seal_group(&GroupSeal {
+        kind: Kind::Message,
+        group_uid: UID,
+        epoch: 3,
+        epoch_key: &[3; 32],
+        hlc_ms: T0 + HOUR,
+        random_id: 77,
+        expires_at_ms: T0 + 30 * 24 * HOUR,
+        body_json: &Body::poll(Ballot::new("Where?", &places, false).expect("valid"), None).to_json(),
+        sender: &w.bob.dev,
+        sender_cert: w.bob.cert(),
+        pq_signer: Some(w.bob.pq_signer()),
+    })
+    .expect("seal");
+    w.n.receive(&env, T0 + HOUR).expect("receive");
+    assert!(w.n.poll_of(&env.id).expect("read").is_some_and(|p| p.can_vote));
+
+    let now = T0 + 2 * HOUR;
+    let answers = ["Yes", "No"].map(String::from);
+    let tried =
+        [w.n.vote(&env.id, &[0], now), w.n.create_poll(&UID, "Go?", &answers, false, None, now).map(|_| ())];
+    for r in tried {
+        assert!(matches!(r, Err(Error::AskAboutDevices(_))), "{r:?}");
+    }
+    yes(&mut w.n, &w.a, now);
+    let mine = w.n.create_poll(&UID, "Go?", &answers, false, None, now + 1).expect("poll").env_id;
+    w.n.vote(&env.id, &[0], now + 1).expect("vote");
+    w.n.vote(&env.id, &[1], now + 2).expect("held back");
+
+    // A later state of another device waits: the second tap stays here until that is answered.
+    let (x, far_off) = (w.x.id(), w.far_off());
+    give(&mut w.n, &x, far_off);
+    let before = about_groups(&w.n, now + HOUR);
+    for m in 1..48 {
+        assert!(!w.n.ballot_tasks(now + m * HOUR).expect("tasks").1);
+    }
+    let then = now + 48 * HOUR;
+    assert!(matches!(w.n.close_poll(&mine, then), Err(Error::AskAboutDevices(_))));
+    assert_eq!(about_groups(&w.n, now + HOUR), before);
+    w.n.answer_group_device(&x, false, then).expect("no");
+    assert!(w.n.ballot_tasks(then).expect("tasks").1, "now it goes");
+    w.n.close_poll(&mine, then + 1).expect("close");
 }

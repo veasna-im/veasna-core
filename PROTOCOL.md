@@ -882,6 +882,9 @@ decimal number as an envelope id. Apps never put a local id or an envelope id on
 | `device_caps` | object | note | What the sending device's app supports (§4.8.10) |
 | `voice_note` | `{duration_ms, waveform_hex}` | `message` with an audio `blob` | A voice message (§5.1) |
 | `sticker` | object | `message`, with `text` = its emoji | A sticker (§5.6) |
+| `ballot` | object | `message`, with `text` | A poll (§4.9) |
+| `ballot_choice` | object | note | A vote in a poll (§4.9) |
+| `ballot_result` | object | note | The author closes a poll (§4.9) |
 | `voice_played` | [envelope id] | note | "I played these voice messages" (§5.1). At most 100. |
 | `delivery_report` | `{device, items:[{env_id, random_id, via, at_ms}]}` | note | "These reached this device". At most 200 items. `device` is the device's name in plain words, `via` the route in plain words (`"direct P2P"`), `at_ms` the receiver's clock; never an address. A receiver sends one for the messages of each push it takes from a contact; apps show the sender's "delivered" tick from it. A message with a file is reported only once the whole file is here (every part, §5.3), so a tick never claims a file that hasn't arrived. Likewise a read mark (`read_up_to_ms`) shows a file message read only once it was also reported delivered. |
 
@@ -1479,7 +1482,7 @@ Vector: `groups_admins.group_removed`.
   envelope** supports. A receiver ignores names it doesn't know. `caps: []` takes everything back.
   `group_admin` means the app follows §4.8.7–§4.8.9. `group_admin_v2` means it also follows the
   owner, succession and same-epoch rules of §4.8.7 (owner version, 2026-12-21). An app of the
-  2026-12-20 version would refuse an owner's removal of an admin.
+  2026-12-20 version would refuse an owner's removal of an admin. `ballots` means it shows polls (§4.9).
 - **Keeping it.** A receiver keeps `caps` for that root and device only when the sender is its own
   root, an approved contact, or, for a note sealed with a group's epoch key, a root in that group's
   current member list. A newer note from the same device (by `hlc_ms`) replaces the older.
@@ -1514,6 +1517,143 @@ and per 24 hours, one per contact per change, and the own note every 6 hours. A 
 because a note arrived, with one exception: a member's app answers a succession ask with at most
 one vote per ask, and the successor's app sends at most one ask per group per 24 hours, only while
 the owner is gone, so votes are bounded by members × asks. A vote never makes anyone send.
+
+### 4.9 Polls
+
+A poll is a `message` that other apps show as text. Votes and the close are notes. There is no new kind of
+envelope and no new connection message. Everything below is a rule about the envelopes alone: two devices that
+hold the same ones, and know of the same removed devices, show the same result, in whatever order they came.
+
+#### Fields
+
+| What | Envelope | Field |
+|---|---|---|
+| Poll | `message`, with `text` | `ballot: {format: 1, ask, answers: [string], pick_many?: bool}` |
+| Vote | note (§4.5) | `ballot_choice: {format: 1, asker_hex, message_id, picks: [number], at_ms}` |
+| Close | note (§4.5) | `ballot_result: {format: 1, message_id, counted: [[root_hex, [number]]], at_ms}` |
+
+- `ask` is the question. `pick_many` allows several answers; left out means false.
+- `message_id` is the `random_id` of the poll's message, as a decimal string (§4.5). `asker_hex` is the root
+  key of who made the poll. In a close that is always the sender, so it isn't named.
+- `picks` are the chosen answers, counted from 0. An empty list takes the vote back.
+- `counted` is the final result: each person whose vote counts, with their picks.
+- `at_ms` is when the person tapped, also when the note goes out later (rules below).
+- **Numbers** are whole numbers, written with digits only: `1.0` and `1e0` are not valid. **Keys** are 64
+  lowercase hex characters; one with a capital letter is not valid. A field of the wrong type, `null` too, makes
+  its poll, vote or close not valid. Unknown fields inside are ignored.
+- **Unreadable parts:** `ballot`, `ballot_choice` and `ballot_result` are each read on their own. If one holds a
+  number too large for a 64-bit float (`1e999`), half a surrogate pair (`"\ud83c"`), or arrays and objects
+  nested 128 deep or more, counted with the field itself, that field isn't valid, also when the part is in an
+  unknown field inside it. The rest of the body counts as always.
+- **Alone:** a sender puts nothing beside a vote or a close except `p2p_only` and `sender_name`. A receiver counts
+  it all the same when there is another field, and ignores that field. Only an `edit` with an `edit_target_id` is no
+  note but an edit (§4.5), so a vote or close in it doesn't count. With both `ballot_choice` and
+  `ballot_result` in one note, neither counts.
+- An app that shows polls says `ballots` in `device_caps` (§4.8.10). That only decides a hint to people.
+
+**`text`** is what other apps show. A sender writes the sign U+1F5F3 without U+FE0F after it, a space and the
+question; then each answer on its own line with its number from 1 and `) `; an empty line; and
+`Voting needs a newer version of the app.` A receiver that knows the poll shows it from `ballot` and doesn't
+compare `text` with it.
+
+#### What makes a poll valid
+
+A `message` holds a poll only if all of this is true:
+
+1. `format` is 1.
+2. `ask` has 1 to 300 characters. There are 2 to 10 answers of 1 to 100 characters each. A character is a
+   Unicode scalar value, as in §4.5.
+3. `ask` and the answers don't begin or end with a space (U+0020), and contain none of U+0000–U+001F,
+   U+007F–U+009F, U+2028 and U+2029. So each is one line.
+4. No two answers are the same, compared character by character. "Pizza" and "pizza" are different, and so
+   are an accent written as one character and as two.
+5. The message has a `text` of at least one character, and no `blob`, `sticker` or `voice_note`. A `reply_to_id`
+   is allowed: the poll is then shown as an answer to that message.
+
+**Anything else is an ordinary message** and is shown as its text, file or sticker. That includes a `format`
+that the app doesn't know. It MUST NOT make the app lose the message.
+
+Before sending, an app SHOULD put the words into Unicode form NFC, turn every run of white space into one space
+and cut it at both ends, and refuse answers that differ only in capitals. Receivers don't check these, so that
+apps with different Unicode tables agree.
+
+#### Votes
+
+1. **Valid:** `format` is 1, `at_ms` is from 1 to 253402300799999, each pick is an answer that exists, none is
+   there twice, and there is at most one unless `pick_many` is true. The order of the picks doesn't matter.
+2. **A vote that isn't valid counts as never sent.** The person's earlier vote stays. Whether the picks fit can
+   only be judged with the poll, so it is checked when counting, not on arrival.
+3. **One vote per person**, not per device. The greatest `at_ms` counts, then the greater envelope id as text.
+4. **`at_ms`** is the sender's clock at the tap. If the device then holds a valid vote of the same person in this
+   poll with the same or a later time, it is that time plus 1. So a device with a slow clock can still change a
+   vote. If that time is already the greatest one allowed, the sender keeps it, and seals the vote again until its
+   envelope id is greater than the one it replaces. After a number of tries (about 200) it gives up, and the vote
+   isn't sent.
+5. A receiver never compares `at_ms` with its own clock.
+6. **Sending.** A device sends at most one vote per poll every 3 seconds, with the last choice, and none once it
+   holds a close that counts. A vote that has to wait keeps the `at_ms` of its tap. If the device holds a valid
+   vote of the same person with the same or a later time by then, the person has chosen again on another device,
+   and the waiting vote is dropped (not at the greatest time, where envelope ids decide). Closing the poll sends
+   the author's own waiting vote at once, so two can go within 3 seconds. A receiver checks none of this.
+
+#### The close
+
+1. It counts only from the poll's author. `counted` holds the votes that the author's device counts at that
+   moment, without people who took theirs back. `at_ms` is the author's clock. An app that still has to read notes
+   it stored before it knew polls doesn't close a poll while a vote in it may be among them.
+2. **Valid:** `format` is 1 and `at_ms` is in the same range as for votes. `counted` has at most 200 people, in
+   rising order of their keys, nobody twice. Each has at least one pick, in rising order, that a vote could
+   have. In a 1:1 chat it names only the two people of the chat. A close that isn't valid counts as never sent.
+   What depends on the poll is checked when counting.
+3. **From then on every app shows exactly `counted`**, whatever votes it has, lacks or gets later. The time
+   of a vote doesn't matter any more, also when it is exactly the time of the close.
+4. **More than one close.** One from a device that isn't removed (§4.7.1) counts before one from a device that is.
+   Then the smaller `at_ms` counts, then the smaller `counted`, written as JSON without spaces and compared
+   byte by byte. A device that holds a close that counts doesn't make another.
+5. **When the author removes a device**, the device they do it on sends again each close that counts and of which
+   it holds no copy from a device that isn't removed: a new note with the same `counted` and `at_ms`. That is
+   part of the removal (§4.7.1): an app that stops in between finishes it later. It does so for the 100 newest
+   such closes at most, and each goes once. In a group, a device linked later doesn't get a poll that was made
+   on the removed device itself, so it shows nothing for that one.
+6. **A vote made on a device that its owner has removed since** stays counted where it already was. Whether a
+   device linked later gets it: in a 1:1 chat §7.2 says so, in a group §7.2.1. The close makes the result the
+   same on both.
+7. **A person in `counted` whose name the app doesn't know** is shown with a general word and the first 8
+   characters of their key, like `Member 1a2b3c4d`, and counts like everyone.
+
+#### Order, repeats, edits
+
+- **Before the poll:** a vote or close that comes first waits for it. However late the poll comes, all that this
+  device took count. An app that drops waiting ones, because of a limit or their age, MUST get them back when
+  the poll comes, from the envelopes it kept or from an own device.
+- **Repeated:** the same envelope counts once.
+- **Unknown format:** a vote or close with another `format` is ignored, and kept as other unknown notes are.
+- **Edit:** a poll can't be edited, because people have already voted on the old words. An `edit` of it is
+  ignored, and so is a `ballot` in an `edit`.
+- **Delete:** as for messages (§4.5). The poll and its votes disappear, and later ones change nothing.
+- **Two messages with one `random_id`** from the same author in the same chat, which only a changed app makes: a
+  valid poll comes before an ordinary message, and of two valid polls the one with the smaller envelope id as
+  text is the poll. An app that keeps one message per id shows only that one. When another poll takes the place
+  of the first, all votes and closes are judged again with it, also those that weren't valid before. A delete
+  is for the id: it also holds for a message with that id that comes later.
+- **Forwarding** makes a new poll without votes.
+
+#### Groups
+
+- **Someone who is no longer a member:** their vote stays counted if they were a member when it arrived, as
+  far as the receiving device knew. Later votes from them are refused, and so are later closes. Until the
+  close, a vote that was on its way at that moment can count on some devices only. The close settles it for
+  everyone who gets it.
+- **Someone added later** gets no earlier poll, but does get its close when that is sent after they joined. So
+  they receive `counted`: who voted and what they picked, also of people who have left. An app shows nothing
+  for a close without its poll.
+- **§7.2.1:** `ballot_choice` and `ballot_result` count in old group messages too, unlike other notes, also when
+  they waited for their key. Whoever sent them needn't be a member any more.
+
+**Nothing here loops.** Only a person's tap makes a poll, a vote or a close. Taking one never sends anything,
+also when the counts differ. A close goes again only with the tap that removes a device.
+
+Vectors: `ballots`.
 
 ## 5. Attachments
 
@@ -2368,7 +2508,8 @@ fields = {title, members_hex, order_hex, admins_hex, owner_hex?, prev_owner_hex?
   heard from when the state is taken (§4.8.7.1).
 - **Taking a message.** As in §4.8.3, with two differences: its author needn't be a member any more, and
   the certificate is judged by the time the message was signed. A message signed by a removed device is
-  refused, as when it comes live. Notes in old messages have no effect.
+  refused, as when it comes live. Notes in old messages have no effect, except votes and closes of polls
+  (§4.9).
 - **Quiet.** Nothing that comes this way raises a notification, and what is older than the read mark
   isn't unread. A mark only moves forward. One more than 10 minutes ahead of the receiver's clock is
   ignored, and a device never sends one later than its own clock.
@@ -3238,6 +3379,9 @@ stays.
 | Message text | 4 096 characters per envelope; longer texts are split (§4.5) |
 | Media preview thumbnail (`thumb_b64`) | JPEG, long side 96 px, 4 096 bytes before base64 (§5.4) |
 | Sticker file | static WebP, one side 512 px, 256 KiB (§5.6) |
+| Poll | question 300 characters; 2 to 10 answers of 100 characters each (§4.9) |
+| Votes | one per poll every 3 seconds (§4.9) |
+| Close of a poll | 200 people; the 100 newest sent again when a device is removed (§4.9) |
 | `group_invite` | one waiting per group; expires after 7 days (§4.8.8) |
 | `device_caps` | 16 names, 32 characters each (§4.8.10) |
 | Changes waiting for their message | 1,000 and 2 MiB per conversation, 5,000 and 8 MiB in all, 30 days (§4.5) |
@@ -3277,6 +3421,7 @@ HLC (§4.1) keeps a device's own envelopes in order even when its clock steps ba
 
 | Date | Change |
 |---|---|
+| 2026-12-29 | §4.9 Polls (new): a question with answers, votes, and a close with the final result. New optional fields `ballot` on a `message`, `ballot_choice` and `ballot_result` alone in notes, and the name `ballots` in `device_caps`. §7.2.1: these two notes count in old group messages too. Older apps show the poll as text and ignore the notes; no version bump. |
 | 2026-12-29 | §7.2.4 Groups from an own device that isn't on the list (new): they are kept apart and can be read at once. Before the first thing is sent in one, the app asks whether that device is the person's. §4.8.2: an epoch above 2^62 is refused. No format change. |
 | 2026-12-29 | §7.2.2 and §7.2.3: a device also sends its read marks to an own device that approved it and isn't on its list, only for groups whose key that device was seen to hold. §7.2.1: a list entry has a new optional `key_proof`. Older apps ignore it. |
 | 2026-12-29 | §3.3 and §6.2: mail that comes before a `contact_accept` waits for it, and a sender puts its accept first. No format change. |

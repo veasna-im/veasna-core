@@ -956,7 +956,7 @@ impl Core {
         self.supports_cap(root, CAP_GROUP_ADMIN_V2)
     }
 
-    fn supports_cap(&self, root: &PublicKey, cap: &str) -> Result<bool> {
+    pub(crate) fn supports_cap(&self, root: &PublicKey, cap: &str) -> Result<bool> {
         let revs = {
             let mut st = self.store.db.prepare("SELECT raw FROM revocations WHERE root = ?1")?;
             let rows = st.query_map(params![&root[..]], |r| r.get::<_, Vec<u8>>(0))?;
@@ -995,8 +995,18 @@ impl Core {
         Ok(any)
     }
 
-    fn caps_note() -> Body {
-        Body::note(|b| b.device_caps = Some(DeviceCaps::ours()))
+    /// What this device's app supports.
+    fn our_caps(&self) -> Result<DeviceCaps> {
+        let mut c = DeviceCaps::ours();
+        if self.shows_polls()? {
+            c.caps.push(veasna_proto::ballot::CAP_BALLOTS.to_owned());
+        }
+        Ok(c)
+    }
+
+    fn caps_note(&self) -> Result<Body> {
+        let caps = self.our_caps()?;
+        Ok(Body::note(|b| b.device_caps = Some(caps)))
     }
 
     /// Sends this device's capabilities where they are due (§4.8.10): the own mailbox every 6 h,
@@ -1004,10 +1014,10 @@ impl Core {
     /// most once per epoch and per 24 h.
     fn send_caps(&mut self, now_ms: i64) -> Result<usize> {
         let mut n = 0;
-        let ours = serde_json::to_string(&DeviceCaps::ours().names()).unwrap_or_default();
+        let ours = serde_json::to_string(&self.our_caps()?.names()).unwrap_or_default();
         let last = self.store_meta_i64(META_CAPS_OWN)?;
         if last == 0 || now_ms - last >= CAPS_OWN_EVERY_MS || now_ms < last {
-            self.send_own(&Self::caps_note(), now_ms)?;
+            self.send_own(&self.caps_note()?, now_ms)?;
             self.set_store_meta_i64(META_CAPS_OWN, now_ms)?;
             n += 1;
         }
@@ -1028,7 +1038,7 @@ impl Core {
             if sent.as_ref().is_some_and(|(d, c)| *d >= devices && *c == ours) {
                 continue;
             }
-            self.send(&root, Kind::Edit, &Self::caps_note(), false, now_ms)?;
+            self.send(&root, Kind::Edit, &self.caps_note()?, false, now_ms)?;
             self.store.db.execute(
                 "INSERT INTO caps_sent_contact (root, devices, caps) VALUES (?1, ?2, ?3)
                  ON CONFLICT(root) DO UPDATE SET devices = ?2, caps = ?3",
@@ -1067,7 +1077,7 @@ impl Core {
             if !due {
                 continue;
             }
-            self.send_group_once(&uid, &Self::caps_note(), now_ms, |db| {
+            self.send_group_once(&uid, &self.caps_note()?, now_ms, |db| {
                 db.execute(
                     "INSERT INTO caps_sent_group (uid, epoch, at_ms) VALUES (?1, ?2, ?3)
                      ON CONFLICT(uid) DO UPDATE SET epoch = ?2, at_ms = ?3",

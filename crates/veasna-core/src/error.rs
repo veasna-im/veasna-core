@@ -25,6 +25,10 @@ pub enum Error {
     /// A name a person chose for themselves has emoji in it: ask for one without (PROTOCOL §4.6).
     #[error("names can't contain emoji")]
     EmojiInName,
+    /// Messages stored before an update are still being read, and one of them may count here. Nothing was
+    /// done: try again later.
+    #[error("older messages are still being read: try again later")]
+    StillReading,
     /// The group came only from these own devices (signing keys, hex), and none of them is on this one's
     /// list: ask the person whether they are theirs ([`crate::Core::group_question`], PROTOCOL §7.2.4).
     #[error("this group came from a device to ask about first")]

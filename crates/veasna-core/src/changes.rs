@@ -66,8 +66,10 @@ impl Core {
     fn change_message(&self, id: &str, c: &Change) -> Result<bool> {
         let n = match c.kind {
             Kind::Edit => self.store.db.execute(
+                // A poll can't be edited (§4.9).
                 "UPDATE messages SET text = ?3, edited = 1, edited_ms = ?4, edited_by = ?5
                  WHERE env_id = ?1 AND sender_root = ?2 AND deleted = 0
+                 AND json_extract(body, '$.ballot') IS NULL
                  AND (edited_ms < ?4 OR (edited_ms = ?4 AND edited_by < ?5))",
                 params![id, c.sender, c.value, c.hlc_ms, c.env_id],
             )?,
