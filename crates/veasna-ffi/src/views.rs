@@ -399,14 +399,25 @@ fn state_name(s: ContactState) -> &'static str {
 
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct SearchHitView {
+    /// The contact, or the group's `uid_hex`.
     pub root_hex: String,
+    /// The contact's name or the group's title.
     pub name: String,
+    pub group: bool,
+    /// In a group: who wrote it. Empty when the name isn't known, and for our own messages.
+    pub sender: String,
     pub message: MessageView,
 }
 
 impl From<veasna_core::SearchHit> for SearchHitView {
     fn from(h: veasna_core::SearchHit) -> Self {
-        Self { root_hex: h.root_hex, name: h.name, message: h.message.into() }
+        Self {
+            root_hex: h.root_hex,
+            name: h.name,
+            group: h.group,
+            sender: h.sender,
+            message: h.message.into(),
+        }
     }
 }
 

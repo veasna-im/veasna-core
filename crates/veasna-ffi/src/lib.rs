@@ -753,7 +753,7 @@ impl Messenger {
         Ok(())
     }
 
-    /// Messages with these words, in every chat, newest first.
+    /// Messages with these words, in every chat and group, newest first.
     pub async fn search(&self, query: String) -> Res<Vec<SearchHitView>> {
         let node = self.node().await?;
         let hits = node.core().search(&query, 50).map_err(plain)?;

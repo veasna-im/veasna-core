@@ -41,6 +41,7 @@ pub mod relay_admin;
 pub mod relays;
 mod removal;
 mod renewal;
+mod search;
 mod send_file;
 pub mod status;
 pub mod sticker_maker;
@@ -58,6 +59,7 @@ pub use own::OwnDevice;
 pub use pages::MessagePage;
 pub use people::{AvatarChange, Person, Reputation};
 pub use removal::Removal;
+pub use search::SearchHit;
 pub use send_file::send_file_from;
 pub use store::Store;
 
@@ -197,15 +199,6 @@ pub struct VoiceInfo {
     pub duration_ms: u64,
     /// 100 loudness samples of 0..=31.
     pub waveform: Vec<u8>,
-}
-
-/// A message found by [`Core::search`], with the chat it is in.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SearchHit {
-    pub root_hex: String,
-    /// The contact's name.
-    pub name: String,
-    pub message: Message,
 }
 
 /// A file attached to a message.
@@ -1597,35 +1590,6 @@ impl Core {
         out.reverse();
         albums::mark_albums(&mut out);
         Ok(out)
-    }
-
-    /// Messages whose text or file name contains `query` (letters a–z in any case), newest first,
-    /// across every chat with a contact. Deleted messages are left out.
-    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
-        let q = query.trim().to_lowercase();
-        if q.chars().count() < 2 {
-            return Ok(Vec::new());
-        }
-        let cols =
-            Self::MSG_COLS.split(',').map(|c| format!("m.{}", c.trim())).collect::<Vec<_>>().join(", ");
-        let mut st = self.store.db.prepare(&format!(
-            "SELECT {cols}, c.root, c.name FROM messages m JOIN contacts c ON c.conv = m.conv
-             WHERE m.deleted = 0 AND (instr(lower(m.text), ?1) > 0
-                OR instr(lower(coalesce(json_extract(m.body, '$.blob.file_name'), '')), ?1) > 0)
-             ORDER BY m.hlc_ms DESC, m.id DESC LIMIT ?2"
-        ))?;
-        let n = Self::MSG_COLS.split(',').count();
-        let rows: Vec<(Message, Vec<u8>, String)> = st
-            .query_map(params![q, limit as i64], |r| {
-                Ok((self.row_to_message(r)?, r.get::<_, Vec<u8>>(n)?, r.get::<_, String>(n + 1)?))
-            })?
-            .filter_map(|r| r.ok())
-            .collect();
-        rows.into_iter()
-            .map(|(m, root, name)| {
-                Ok(SearchHit { root_hex: hex::encode(key32(&root)?), name, message: self.with_reactions(m)? })
-            })
-            .collect()
     }
 
     // -----------------------------------------------------------------------------------------

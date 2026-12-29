@@ -60,6 +60,8 @@ fn a_group_of_three_where_two_are_strangers() {
 
     // Bob writes before Chan has the key: Chan keeps it until the key comes.
     let sent = b.send_text(&uid, "Hi all", None, T0 + 22).expect("send");
+    let own = b.search("hi all", 5).expect("search");
+    assert_eq!((own[0].name.as_str(), own[0].group, own[0].sender.as_str()), ("Trip", true, ""));
     assert_eq!(sent.sender_hex, hex::encode(b.root()));
     assert_eq!(b.messages(&uid, 5).expect("own").len(), 1, "our own message shows in the group");
     carry(&mut b, &mut a, T0 + 23);
