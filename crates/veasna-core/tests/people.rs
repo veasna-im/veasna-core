@@ -59,6 +59,33 @@ fn read_marks_turn_ticks_blue_and_clear_unread() {
 }
 
 #[test]
+fn a_read_mark_goes_no_further_than_what_was_seen() {
+    let (mut a, mut b) = friends();
+    let one = a.send_text(&b.root(), "one", None, T0 + 10).expect("send");
+    let two = a.send_text(&b.root(), "two", None, T0 + 20).expect("send");
+    carry(&mut a, &mut b, T0 + 21);
+    // Bob's screen shows these two; the third comes before his app marks them.
+    let shown = b.messages(&a.root(), 5).expect("m").pop().expect("two").id;
+    let three = a.send_text(&b.root(), "three", None, T0 + 30).expect("send");
+    carry(&mut a, &mut b, T0 + 31);
+    assert!(b.mark_read_to(&a.root(), shown, T0 + 32).expect("mark"));
+    assert!(!b.mark_read_to(&a.root(), shown, T0 + 33).expect("mark"), "no second note");
+    assert_eq!(b.contacts().expect("contacts")[0].unread, 1);
+    carry(&mut b, &mut a, T0 + 34);
+    let read = |id: i64| a.message(id).expect("m").expect("m").read;
+    assert_eq!([read(one.id), read(two.id), read(three.id)], [true, true, false]);
+
+    // Our own message is the newest on the screen: the mark stands at the last one from Alice.
+    let own = b.send_text(&a.root(), "four", None, T0 + 40).expect("send");
+    assert!(b.mark_read_to(&a.root(), own.id, T0 + 41).expect("mark"));
+    assert_eq!(b.contacts().expect("contacts")[0].unread, 0);
+    // An older one never takes the mark back, and one of another chat marks nothing.
+    assert!(!b.mark_read_to(&a.root(), shown, T0 + 42).expect("mark"));
+    assert!(!b.mark_read_to(&a.root(), 9_999, T0 + 42).expect("mark"));
+    assert_eq!(b.contacts().expect("contacts")[0].unread, 0);
+}
+
+#[test]
 fn profiles_carry_name_and_picture_to_approved_contacts() {
     let (mut a, mut b) = friends();
     // The welcome notes already carried Alice's first profile (just her name).

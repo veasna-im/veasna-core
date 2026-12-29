@@ -78,6 +78,13 @@ fn a_group_of_three_where_two_are_strangers() {
         Some("Bob")
     );
     assert_eq!(cg.unread, 1);
+    // Up to what Chan has seen: a message that comes meanwhile stays new.
+    let seen = cm.last().expect("Hi all").id;
+    b.send_text(&uid, "Anyone?", None, T0 + 26).expect("send");
+    carry(&mut b, &mut c, T0 + 26);
+    assert!(c.mark_read_to(&uid, seen, T0 + 26).expect("read"));
+    assert!(!c.mark_read_to(&uid, seen, T0 + 26).expect("read"));
+    assert_eq!(c.group(&uid).expect("g").expect("g").unread, 1);
     assert!(c.mark_read(&uid, T0 + 26).expect("read"));
     assert_eq!(c.group(&uid).expect("g").expect("g").unread, 0);
 

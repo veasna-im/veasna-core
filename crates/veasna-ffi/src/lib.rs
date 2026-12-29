@@ -7,6 +7,7 @@
 
 mod drop;
 mod nearby;
+mod pages;
 mod relay_admin;
 mod settings;
 mod views;
@@ -1216,7 +1217,18 @@ impl Messenger {
         Ok(b.to_vec())
     }
 
-    /// Marks a chat read while it is on screen: the contact's app shows ✓✓ (PROTOCOL §4.5).
+    /// Marks a chat read up to the newest message the person has seen, and nothing after it: the
+    /// contact's app shows ✓✓ (PROTOCOL §4.5). For contacts and groups.
+    pub async fn mark_read_to(&self, root_hex: String, message_id: i64) -> Res<()> {
+        let node = self.node().await?;
+        if node.core().mark_read_to(&root_of(&root_hex)?, message_id, now()).map_err(plain)? {
+            node.kick();
+        }
+        Ok(())
+    }
+
+    /// Marks a whole chat read, also what the app hasn't shown yet. An app that shows a chat uses
+    /// [`Messenger::mark_read_to`].
     pub async fn mark_read(&self, root_hex: String) -> Res<()> {
         let node = self.node().await?;
         if node.core().mark_read(&root_of(&root_hex)?, now()).map_err(plain)? {

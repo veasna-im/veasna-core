@@ -25,6 +25,7 @@ pub mod nearby;
 pub mod net;
 mod own;
 mod own_name;
+mod pages;
 mod people;
 mod pins;
 mod wallpaper;
@@ -53,6 +54,7 @@ pub use before_contact::Late;
 pub use endorse::{EndorseState, Received};
 pub use error::{Error, Result};
 pub use own::OwnDevice;
+pub use pages::MessagePage;
 pub use people::{AvatarChange, Person, Reputation};
 pub use removal::Removal;
 pub use store::Store;
@@ -1493,16 +1495,22 @@ impl Core {
 
     /// The local id of the message a reply answers: the wire names it by `random_id` in the same
     /// chat (PROTOCOL §4.5). Earlier Lite builds put their own local id there, so an
-    /// own reply that matches no `random_id` still finds that message. None when it isn't here.
+    /// own reply that matches no `random_id` still finds that message. None when it isn't here. It
+    /// looks under each sender, because that is how the messages are indexed: a search through the
+    /// whole chat for every answer would take seconds in a long one.
     fn reply_local_id(&self, conv: &[u8], rid: i64, outgoing: bool) -> Option<i64> {
         let db = &self.store.db;
         let by_rid = db
-            .query_row(
-                "SELECT id FROM messages WHERE conv = ?1 AND random_id = ?2 ORDER BY id LIMIT 1",
-                params![conv, rid],
-                |r| r.get(0),
+            .prepare_cached(
+                "WITH RECURSIVE senders(root) AS (
+                     SELECT min(sender_root) FROM messages
+                     UNION ALL
+                     SELECT (SELECT min(m.sender_root) FROM messages m WHERE m.sender_root > senders.root)
+                     FROM senders WHERE senders.root IS NOT NULL)
+                 SELECT min(m.id) FROM senders CROSS JOIN messages m
+                     ON m.sender_root = senders.root AND m.conv = ?1 AND m.random_id = ?2",
             )
-            .optional()
+            .and_then(|mut st| st.query_row(params![conv, rid], |r| r.get::<_, Option<i64>>(0)))
             .ok()
             .flatten();
         if by_rid.is_some() || !outgoing {
