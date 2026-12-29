@@ -8,6 +8,9 @@
 //! the relay offers `presence` (§9.6), and `VEASNA_TEST_STATUS=1` when it offers `presence_beat` and
 //! `presence_status` (§9.8).
 
+mod common;
+
+use common::nothing_due;
 use std::time::Duration;
 use veasna_core::net::{NetConfig, Node};
 use veasna_core::{Core, Event, Store};
@@ -307,7 +310,7 @@ async fn a_file_sent_while_bob_is_offline_arrives_when_he_is_back() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert!(ticked, "delivered once the file is there");
-    assert!(a.core().due(now() + 36_000_000).expect("due").is_empty(), "settled");
+    nothing_due(&a, 36_000_000).await;
     a.shutdown().await;
     b.shutdown().await;
 }

@@ -1,7 +1,9 @@
 //! What the hand-carried tests share: accounts in memory, delivery rounds and history syncs with
-//! clocks the test sets.
+//! clocks the test sets. For the tests over a network: a wait until everything is sent.
 #![allow(dead_code)] // Each test file uses its own part of it.
 
+use std::time::Duration;
+use veasna_core::net::Node;
 use veasna_core::{Core, Event, Store};
 use veasna_proto::envelope::Envelope;
 
@@ -121,4 +123,25 @@ pub fn texts(of: &Core, with: &Core) -> Vec<String> {
 
 pub fn has(of: &Core, with: &Core, text: &str) -> bool {
     texts(of, with).iter().any(|t| t == text)
+}
+
+/// Waits until `node` has nothing to send, also not in the next `ahead_ms`. A message's delivered tick
+/// doesn't say that: the profile and certificate go to a new contact in pushes of their own.
+pub async fn nothing_due(node: &Node, ahead_ms: i64) {
+    let limit = Duration::from_secs(10);
+    let start = std::time::Instant::now();
+    loop {
+        let now =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("clock").as_millis();
+        let now = i64::try_from(now).expect("clock");
+        let due = node.core().due(now + ahead_ms).expect("due");
+        if due.is_empty() {
+            return;
+        }
+        if start.elapsed() > limit {
+            let kinds: Vec<&str> = due.iter().flat_map(|o| &o.envelopes).map(|e| e.kind.as_str()).collect();
+            panic!("still to send after {limit:?}: {kinds:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
