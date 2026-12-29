@@ -4,6 +4,7 @@ Plain-language notes for people who use or build on veasna-core. Newest first.
 
 ## Unreleased
 
+- A device set up from the 24 words no longer stays without contacts (PROTOCOL §7.1). When its own contact list, still empty, reached your other devices before they had sent theirs, they thought there was nothing left to send. Now a list that a device still has to send goes out whatever it takes meanwhile. A contact changed on one device is also no longer held back when another device's clock is ahead. After the update each device sends its contact list to your others once more.
 - Search finds messages in groups too. `SearchHit` (and FFI `SearchHitView`) has `group` and `sender`, the name of who wrote it. It is also quicker in long chats.
 - The phone apps can show pinned messages: FFI `pin_message`, `unpin_message` and `pinned_messages`. Pins themselves are unchanged.
 - A file that isn't sent leaves nothing behind: when it is stopped, can't be read to its end, or its message can't be made, the parts that were already encrypted and stored are removed. New `send_file_from` does the whole sending and asks once more, just before the message is made, whether it was stopped. `Core::forget_own_blobs` never removes a part that a message names. FFI: `ByteSource` has a new method, `stopped`.
