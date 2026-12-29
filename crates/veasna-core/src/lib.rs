@@ -658,6 +658,7 @@ impl Core {
             _ => self.upsert_contact(&root, Some(&name), ContactState::Approved, "", now_ms)?,
         }
         self.welcome_notes(&root, now_ms)?;
+        self.let_waiting_in(now_ms);
         Ok(root)
     }
 
@@ -797,7 +798,7 @@ impl Core {
     pub fn block(&mut self, root: &PublicKey, now_ms: i64) -> Result<()> {
         self.upsert_contact(root, None, ContactState::Blocked, "", now_ms)?;
         self.store.db.execute("DELETE FROM outbox WHERE root = ?1", params![&root[..]])?;
-        Ok(())
+        self.drop_waiting(root)
     }
 
     /// Unblocks a person: they are no longer a contact, and may send a new request. The chat
@@ -1113,8 +1114,13 @@ impl Core {
             let out = if let Some(ev) = &body.group_event {
                 match self.take_group_event(&opened, ev, now_ms) {
                     Err(Error::NotAllowed)
-                        if self.contact_state(&sender)?.is_none()
-                            && self.keep_until_list(env, &dm_conv_uid(&me, &sender), &sender, now_ms)? =>
+                        if (self.contact_state(&sender)?.is_none() || self.is_asked(&sender)?)
+                            && self.keep_until_contact(
+                                env,
+                                &dm_conv_uid(&me, &sender),
+                                &sender,
+                                now_ms,
+                            )? =>
                     {
                         return Ok(Event::Ignored);
                     }
@@ -1149,7 +1155,7 @@ impl Core {
             match self.peer_of_conv(&opened.conv_uid)? {
                 Some(p) => p,
                 // Written to a contact this device doesn't have yet. History comes again (§7.2).
-                None if !history && self.keep_until_list(env, &opened.conv_uid, &me, now_ms)? => {
+                None if !history && self.keep_until_contact(env, &opened.conv_uid, &me, now_ms)? => {
                     return Ok(Event::Ignored);
                 }
                 None => return Err(Error::NotAllowed),
@@ -1175,8 +1181,9 @@ impl Core {
                         && body.contact_accept.is_some()
                         && state == Some(ContactState::RequestedOut);
                     if !request && !accept {
-                        // Perhaps a contact, and our contact list is still on its way (§7.1).
-                        if !history && self.keep_until_list(env, &opened.conv_uid, &sender, now_ms)? {
+                        // Perhaps a contact, and our contact list is still on its way (§7.1), or
+                        // someone we asked, and their accept is (§3.3).
+                        if !history && self.keep_until_contact(env, &opened.conv_uid, &sender, now_ms)? {
                             return Ok(Event::Ignored);
                         }
                         return Err(Error::NotAllowed);
@@ -1212,6 +1219,7 @@ impl Core {
                         )?;
                         self.send_accept(&sender, now_ms)?;
                         self.welcome_notes(&sender, now_ms)?;
+                        self.let_waiting_in(now_ms);
                         Ok(Event::ContactAccepted { root_hex: peer_hex })
                     }
                     // Already approved, but the other side still thinks its request is waiting (for
@@ -1242,6 +1250,7 @@ impl Core {
                 if state == Some(ContactState::RequestedOut) {
                     self.upsert_contact(&sender, None, ContactState::Approved, "", now_ms)?;
                     self.welcome_notes(&sender, now_ms)?;
+                    self.let_waiting_in(now_ms);
                     return Ok(Event::ContactAccepted { root_hex: peer_hex });
                 }
             }

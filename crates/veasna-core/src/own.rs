@@ -381,6 +381,7 @@ impl Core {
     /// Sends the contact snapshot to our own devices when a contact changed or a device joined
     /// since the last one. Returns true when one was sent.
     pub fn sync_contacts(&mut self, now_ms: i64) -> Result<bool> {
+        self.take_from_accepted(now_ms)?;
         self.tidy_waiting(now_ms)?;
         self.tidy_early(now_ms)?;
         let fp = self.sync_fingerprint(now_ms)?;

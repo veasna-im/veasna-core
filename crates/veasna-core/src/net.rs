@@ -968,7 +968,7 @@ impl Node {
         let mut events = Vec::new();
         // Messages from a contact that reached this device, for its delivery report (§4.5).
         let mut reached: Vec<(String, i64)> = Vec::new();
-        let wanted = {
+        let (wanted, again) = {
             let mut core = self.core();
             for env in envelopes.iter().take(frames::MAX_PUSH_ENVELOPES) {
                 match core.receive(env, now) {
@@ -996,8 +996,16 @@ impl Node {
                 .collect::<Vec<_>>();
             // A part someone is waiting to play comes first (§5.5).
             self.partials.order(&mut wanted);
-            wanted
+            let again = core.must_come_again(&cert.user_root_pub, &envelopes, now).unwrap_or(false);
+            (wanted, again)
         };
+        if again {
+            // No ack: the sender keeps all of it and tries later, or when we dial it after its accept.
+            for ev in events {
+                let _ = self.events.send(ev);
+            }
+            return Err(NetError::Protocol("before their accept, and not all of it can be kept".into()));
+        }
         write_msg(&mut send, &Message::Need { blobs: wanted.clone() }).await?;
         loop {
             match self.read_frame_with_progress(&mut recv).await? {

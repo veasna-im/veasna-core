@@ -91,3 +91,169 @@ fn an_older_app_gets_the_accept_first() {
     assert_eq!(texts(&alice, &bob), vec!["Early message"]);
     assert!(bob.messages(&alice.root(), 1).expect("m")[0].delivered);
 }
+
+fn receive_all(to: &mut Core, mail: &[Envelope], now: i64) -> Vec<Event> {
+    mail.iter().map(|e| to.receive(e, now).expect("receive")).collect()
+}
+
+/// The messages that came out of waiting since the last call: what the app shows and notifies.
+fn late_messages(of: &mut Core) -> usize {
+    of.take_late().iter().filter(|l| matches!(l.event, Event::MessageAdded { .. })).count()
+}
+
+fn accepts(events: &[Event]) -> usize {
+    events.iter().filter(|e| matches!(e, Event::ContactAccepted { .. })).count()
+}
+
+#[test]
+fn nothing_shows_or_leaves_before_the_accept() {
+    let (mut alice, mut bob) = accepted();
+    let accept = post(&mut bob, &alice, T0 + 3);
+    let early = write_at_once(&mut bob, &alice, "Early message", T0 + 4);
+    let queued = |c: &Core| c.waiting(T0 + 6).expect("waiting").len();
+    let before = queued(&alice);
+    for _ in 0..3 {
+        let events = receive_all(&mut alice, &early, T0 + 6);
+        assert!(events.iter().all(|e| matches!(e, Event::Ignored | Event::Duplicate)), "{events:?}");
+    }
+    assert_eq!(queued(&alice), before, "keeping it answers nothing");
+    assert_eq!(state(&alice, &bob), Some(ContactState::RequestedOut));
+    assert!(texts(&alice, &bob).is_empty() && alice.take_late().is_empty());
+
+    assert_eq!(accepts(&receive_all(&mut alice, &accept, T0 + 7)), 1);
+    assert_eq!(late_messages(&mut alice), 1, "one for the app and the delivery report");
+    assert!(alice.take_late().is_empty());
+}
+
+#[test]
+fn a_late_second_accept_and_a_restart_take_nothing_twice() {
+    let dir = tempfile::tempdir().expect("dir");
+    let file = dir.path().join("a.db").to_string_lossy().to_string();
+    let open = || veasna_core::Store::open(&file, &[7; 32]).expect("store");
+    let mut alice = Core::create(open(), "Alice", T0).expect("alice");
+    let mut bob = new("Bob", T0);
+    ask(&mut alice, &mut bob, T0);
+    bob.accept_contact(&alice.root(), T0 + 2).expect("accept");
+    let accept = post(&mut bob, &alice, T0 + 3);
+    let early = write_at_once(&mut bob, &alice, "Early message", T0 + 4);
+    receive_all(&mut alice, &early, T0 + 6);
+
+    alice.close().expect("close");
+    let mut alice = Core::load(open()).expect("load");
+    receive_all(&mut alice, &early, T0 + 7);
+    // No accept for hours: she asks again, and he answers again.
+    alice.sync_contacts(T0 + 2 * HOUR).expect("round");
+    assert_eq!(alice.resend_requests(T0 + 2 * HOUR).expect("again"), 1);
+    carry(&mut alice, &mut bob, T0 + 2 * HOUR + 1);
+    let second = post(&mut bob, &alice, T0 + 2 * HOUR + 2);
+    assert!(!second.is_empty(), "a request from a contact gets a fresh accept");
+    assert_eq!(accepts(&receive_all(&mut alice, &second, T0 + 2 * HOUR + 3)), 1);
+    assert_eq!(late_messages(&mut alice), 1);
+    // The first one, late.
+    assert_eq!(accepts(&receive_all(&mut alice, &accept, T0 + 3 * HOUR)), 0);
+
+    alice.close().expect("close");
+    let mut alice = Core::load(open()).expect("load");
+    for e in early.iter().chain(&accept).chain(&second) {
+        assert_eq!(alice.receive(e, T0 + 4 * HOUR).expect("again"), Event::Duplicate);
+    }
+    // `settle` fails when they are still sending after 20 rounds.
+    settle(&mut [&mut alice, &mut bob], T0 + 5 * HOUR);
+    assert_eq!(texts(&alice, &bob), vec!["Early message"]);
+    assert!(alice.take_late().is_empty(), "nothing is shown twice");
+}
+
+#[test]
+fn both_ask_at_the_same_time() {
+    let (mut alice, mut bob) = (new("Alice", T0), new("Bob", T0));
+    let (to_a, to_b) = (
+        alice.card_link("https://relay.example.org/", &[], T0).expect("link"),
+        bob.card_link("https://relay.example.org/", &[], T0).expect("link"),
+    );
+    alice.add_contact(&to_b, "", T0).expect("ask");
+    bob.add_contact(&to_a, "", T0).expect("ask");
+    let from_bob = post(&mut bob, &alice, T0 + 1);
+    let from_alice = post(&mut alice, &bob, T0 + 1);
+    // Bob has her request first, so they are contacts for him, and he writes.
+    assert_eq!(accepts(&receive_all(&mut bob, &from_alice, T0 + 2)), 1);
+    let answer = post(&mut bob, &alice, T0 + 3);
+    let early = write_at_once(&mut bob, &alice, "Early message", T0 + 4);
+    receive_all(&mut alice, &early, T0 + 6);
+    assert!(texts(&alice, &bob).is_empty());
+    // His request says yes as well; the accept comes after it.
+    let mut events = receive_all(&mut alice, &from_bob, T0 + 7);
+    events.extend(receive_all(&mut alice, &answer, T0 + 8));
+    assert_eq!(accepts(&events), 1, "{events:?}");
+    assert_eq!(late_messages(&mut alice), 1);
+    settle(&mut [&mut alice, &mut bob], T0 + MINUTE);
+    assert_eq!(texts(&alice, &bob), vec!["Early message"]);
+    assert!(texts(&bob, &alice) == vec!["Early message"] && bob.take_late().is_empty());
+}
+
+#[test]
+fn only_the_person_i_asked() {
+    let (mut alice, _) = accepted();
+    let link = alice.card_link("https://relay.example.org/", &[], T0).expect("link");
+    let mut mallory = new("Mallory", T0);
+    mallory.add_paired(&link, T0 + 3).expect("she takes Alice for a contact");
+    mallory.send_text(&alice.root(), "buy this", None, T0 + 4).expect("send");
+    let mail = post(&mut mallory, &alice, T0 + 5);
+    let (text, rest): (Vec<_>, Vec<_>) = mail.into_iter().partition(|e| e.kind == "message");
+    assert!(alice.receive(&text[0], T0 + 6).is_err(), "a stranger");
+    for e in &rest {
+        let _ = alice.receive(e, T0 + 7);
+    }
+    assert_eq!(state(&alice, &mallory), Some(ContactState::RequestedIn));
+    assert!(alice.receive(&text[0], T0 + 8).is_err(), "someone who asked me");
+    alice.accept_contact(&mallory.root(), T0 + 9).expect("accept");
+    assert!(texts(&alice, &mallory).is_empty() && alice.take_late().is_empty());
+}
+
+#[test]
+fn a_block_drops_what_waited() {
+    let (mut alice, mut bob) = accepted();
+    post(&mut bob, &alice, T0 + 3);
+    let early = write_at_once(&mut bob, &alice, "Early message", T0 + 4);
+    receive_all(&mut alice, &early, T0 + 6);
+    alice.block(&bob.root(), T0 + 7).expect("block");
+    alice.unblock(&bob.root(), T0 + 8).expect("unblock");
+    ask(&mut alice, &mut bob, T0 + HOUR);
+    carry(&mut bob, &mut alice, T0 + HOUR + 2);
+    assert_eq!(state(&alice, &bob), Some(ContactState::Approved));
+    assert!(texts(&alice, &bob).is_empty() && late_messages(&mut alice) == 0);
+}
+
+#[test]
+fn both_of_my_devices_end_up_with_it() {
+    let (mut phone, mut bob) = (new("Alice", T0), new("Bob", T0));
+    ask(&mut phone, &mut bob, T0);
+    let mut laptop = linked(&phone, T0 + MINUTE);
+    laptop.announce_self(T0 + MINUTE).expect("announce");
+    for e in laptop.own_mail_due().expect("mail") {
+        phone.receive(&e, T0 + MINUTE + 1).expect("phone");
+        bob.receive(&e, T0 + MINUTE + 1).expect("bob");
+    }
+    phone.sync_contacts(T0 + 2 * MINUTE).expect("contacts");
+    carry(&mut phone, &mut laptop, T0 + 2 * MINUTE + 1);
+    assert_eq!(state(&laptop, &bob), Some(ContactState::RequestedOut));
+
+    let at = T0 + 3 * MINUTE;
+    bob.accept_contact(&phone.root(), at).expect("accept");
+    let accept = [post(&mut bob, &phone, at + 1), post(&mut bob, &laptop, at + 1)];
+    bob.send_text(&phone.root(), "Early message", None, at + 2).expect("send");
+    let early = [post(&mut bob, &phone, at + 3), post(&mut bob, &laptop, at + 3)];
+    for (i, dev) in [&mut phone, &mut laptop].into_iter().enumerate() {
+        receive_all(dev, &early[i], at + 4);
+        assert!(texts(dev, &bob).is_empty());
+        receive_all(dev, &accept[i], at + 5);
+        assert_eq!(texts(dev, &bob), vec!["Early message"]);
+        assert_eq!(late_messages(dev), 1);
+    }
+    settle(&mut [&mut phone, &mut laptop, &mut bob], T0 + HOUR);
+    sync(&mut laptop, &mut phone, T0 + 2 * HOUR);
+    assert_quiet(&mut laptop, &mut phone, T0 + 3 * HOUR);
+    for dev in [&mut phone, &mut laptop] {
+        assert_eq!(texts(dev, &bob), vec!["Early message"]);
+        assert_eq!(late_messages(dev), 0);
+    }
+}

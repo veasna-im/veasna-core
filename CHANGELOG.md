@@ -4,6 +4,7 @@ Plain-language notes for people who use or build on veasna-core. Newest first.
 
 ## Unreleased
 
+- A message from someone who has just accepted your contact request is no longer lost when it gets to you before their accept does. The device keeps it, without showing it, and it goes into the chat when the accept comes. This is only for people you asked yourself, with limits, and it is dropped when you block them. A file they send that early comes as soon as the accept is there. Nothing changes on the wire.
 - Text typed but not sent can be kept per chat: `Core::draft` / `Core::set_draft`, FFI `draft` / `set_draft`. It is in the encrypted database of this device only and is never sent anywhere.
 - Edits, deletes and reactions count in whatever order they arrive (PROTOCOL §4.5). One that came before its message was thrown away, and an older edit that came late replaced a newer one. Now a change waits on the device for its message, up to 30 days, and the newest edit wins; a delete wins over any edit. Nothing changes on the wire.
 - A message that reaches a newly linked device before its contacts do is no longer lost there (PROTOCOL §7.1). The device keeps it, without showing it, until your other device has sent its contact list; what strangers sent is dropped then. New `Core::take_late`. Nothing changes on the wire.
